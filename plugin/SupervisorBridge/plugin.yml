@@ -1,0 +1,16 @@
+name: SupervisorBridge
+main: ZulfahmiFjr\SupervisorBridge\Main
+author: ZulfahmiFjr
+description: Bridge realtime antara server Altay dan Supervisor map dashboard dgan akselerasi Rust FFI
+version: 3.0.0
+api: 5.0.0
+
+commands:
+    supervisor:
+        description: Kelola koneksi dan sinkronisasi SupervisorBridge
+        permission: supervisorbridge.command
+        aliases: [sv]
+
+permissions:
+    supervisorbridge.command:
+        default: op

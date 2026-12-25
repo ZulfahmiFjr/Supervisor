@@ -79,29 +79,43 @@ export class BlockPainter{
 
     paintChunkToImageData(bufData, bufWidth, pixelX, pixelZ, chunk, blockRes = 1){
         if(chunk.palette) this.ingestPalette(chunk.palette);
-        const height = new Int16Array(256);
-        for(let x = 0; x < 16; x++){
-            const col = chunk.layer?.[x];
-            for(let z = 0; z < 16; z++) height[(x << 4) + z] = col?.[z]?.y ?? 0;
+        const isCompact = Boolean(chunk.ids && chunk.ys && chunk.ds);
+        const height = isCompact ? chunk.ys : new Int16Array(256);
+        if(!isCompact){
+            for(let x = 0; x < 16; x++){
+                const col = chunk.layer?.[x];
+                for(let z = 0; z < 16; z++) height[(x << 4) | z] = col?.[z]?.y ?? 0;
+            }
         }
         const step = 8;
         for(let x = 0; x < 16; x++){
-            const col = chunk.layer?.[x];
-            if(!col) continue;
+            const col = isCompact ? null : chunk.layer?.[x];
+            if(!isCompact && !col) continue;
             const xL = x > 0 ? x - 1 : 0;
             const xR = x < 15 ? x + 1 : 15;
             for(let z = 0; z < 16; z++){
-                const cell = col[z];
-                if(!cell) continue;
-                const y = cell.y ?? 0;
-                const blockId = cell.id;
-                const depth = cell.d || 0;
+                const idx = (x << 4) | z;
+                let blockId = 0;
+                let y = 0;
+                let depth = 0;
+                if(isCompact){
+                    blockId = chunk.ids[idx];
+                    y = chunk.ys[idx];
+                    depth = chunk.ds[idx];
+                    if(blockId === 0 && y === 0 && depth === 0) continue;
+                }else{
+                    const cell = col[z];
+                    if(!cell) continue;
+                    blockId = cell.id;
+                    y = cell.y ?? 0;
+                    depth = cell.d || 0;
+                }
                 const rgb = this.getBlockRgb(blockId);
                 let shade = 1;
                 if(this.hillshadeEnabled){
                     const zU = z > 0 ? z - 1 : 0;
                     const zD = z < 15 ? z + 1 : 15;
-                    shade = this.hillshade(height[(xL << 4) + z], height[(xR << 4) + z], height[(x << 4) + zU], height[(x << 4) + zD]);
+                    shade = this.hillshade(height[(xL << 4) | z], height[(xR << 4) | z], height[(x << 4) | zU], height[(x << 4) | zD]);
                 }
                 let r = MathUtils.clamp(Math.round(rgb[0] * shade), 0, 255);
                 let g = MathUtils.clamp(Math.round(rgb[1] * shade), 0, 255);
@@ -114,8 +128,8 @@ export class BlockPainter{
                     b = Math.round(b * dark + 200 * ratio * 0.22);
                 }
                 if(this.contourEnabled){
-                    const hR = height[(xR << 4) + z];
-                    const hD = height[(x << 4) + (z < 15 ? z + 1 : 15)];
+                    const hR = height[(xR << 4) | z];
+                    const hD = height[(x << 4) | (z < 15 ? z + 1 : 15)];
                     const band = Math.floor(y / step);
                     if(Math.floor(hR / step) !== band || Math.floor(hD / step) !== band){
                         r = Math.round(r * 0.65);

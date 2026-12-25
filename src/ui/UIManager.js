@@ -450,9 +450,12 @@ export class UIManager{
         if(this.dom.statsFps) this.dom.statsFps.textContent = String(fps);
         if(this.dom.statsPlayers) this.dom.statsPlayers.textContent = String(this.app.entityManager.players.size);
         if(this.dom.statsEntities) this.dom.statsEntities.textContent = String(this.app.entityManager.entities.size);
-        if(this.dom.statsChunks) this.dom.statsChunks.textContent = String(this.app.chunkManager.getCount());
+        if(this.dom.statsChunks){
+            const activeCount = this.app.network?.tileEngine ? this.app.network.worldChunkCount : this.app.chunkManager.getCount();
+            this.dom.statsChunks.textContent = String(activeCount);
+        }
         if(this.dom.statsTotalChunks && this.serverInfo.cachedChunks === undefined) this.dom.statsTotalChunks.textContent = String(this.app.chunkManager.getTotalCount());
-        if(this.dom.statsBuffers) this.dom.statsBuffers.textContent = `${this.app.renderer.buffers.size} / ${this.app.renderer.chunkRenderQueue.length}`;
+        if(this.dom.statsBuffers) this.dom.statsBuffers.textContent = `${this.app.renderer.getBufferCount()} / ${this.app.renderer.chunkRenderQueue.length}`;
         const vp = this.app.renderer.viewport;
         const center = vp.canvasToWorld(vp.width / 2, vp.height / 2);
         if(document.activeElement !== this.dom.inputX && this.dom.inputX) this.dom.inputX.value = String(center.x);

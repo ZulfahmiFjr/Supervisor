@@ -4,6 +4,7 @@ const path = require("path");
 const crypto = require("crypto");
 const WebSocket = require("ws");
 const zlib = require("zlib");
+const { OP_CHUNKS, OP_PALETTE, isBinaryFrame, packLegacyChunk, encodeChunkBatch, encodePaletteFrame, decodeBinaryFrame, encodeDiskWorld, decodeDiskWorld } = require("./protocol/binary");
 
 const WEB_PORT = Number(process.env.ATLAS_WEB_PORT || 8080);
 const WS_PORT = Number(process.env.ATLAS_WS_PORT || 27095);
@@ -26,6 +27,7 @@ let lastServerInfo = null;
 let isSaving = false;
 const viewers = new Map();
 const worldManagers = new Map();
+const globalPalette = new Map();
 const dirtyWorlds = new Set();
 const players = new Map();
 const logHistory = [];
@@ -54,6 +56,22 @@ function resolveStaticPath(urlPath){
     const resolved = path.resolve(DIST_DIR, rel);
     if(resolved !== DIST_DIR && !resolved.startsWith(DIST_DIR + path.sep)) return null;
     return resolved;
+}
+
+function ingestPalette(palette){
+    if(!palette || typeof palette !== "object") return [];
+    const added = [];
+    for(const [k, v] of Object.entries(palette)){
+        const id = Number(k);
+        if(!Number.isFinite(id) || id < 0 || id > 65535) continue;
+        const name = String(v || "").trim();
+        if(!name) continue;
+        if(globalPalette.get(id) !== name){
+            globalPalette.set(id, name);
+            added.push([id, name]);
+        }
+    }
+    return added;
 }
 
 function getWorldStorage(worldName){
@@ -85,9 +103,13 @@ function sendJson(ws, packet){
     if(ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(packet));
 }
 
+function sendBinary(ws, buf){
+    if(ws && ws.readyState === WebSocket.OPEN) ws.send(buf, { binary: true });
+}
+
 function buildInfoPayload(){
     const base = (lastServerInfo && typeof lastServerInfo === "object") ? lastServerInfo : {};
-    return { ...base, serverName: serverName || base.serverName || "", serverConnected: Boolean(serverClient), viewers: viewers.size, playersOnline: players.size, worlds: getWorldNames(), cachedChunks: getTotalChunks(), timestamp: Date.now() };
+    return { ...base, engine: "node", binaryProtocol: "SVB1", tileEngine: false, serverName: serverName || base.serverName || "", serverConnected: Boolean(serverClient), viewers: viewers.size, playersOnline: players.size, worlds: getWorldNames(), cachedChunks: getTotalChunks(), timestamp: Date.now() };
 }
 
 function broadcastToViewers(packet, filterFn){
@@ -96,6 +118,14 @@ function broadcastToViewers(packet, filterFn){
         if(client.readyState !== WebSocket.OPEN || !meta.authed) continue;
         if(filterFn && !filterFn(meta)) continue;
         client.send(msg);
+    }
+}
+
+function broadcastBinaryToViewers(buf, filterFn){
+    for(const [client, meta] of viewers.entries()){
+        if(client.readyState !== WebSocket.OPEN || !meta.authed) continue;
+        if(filterFn && !filterFn(meta)) continue;
+        client.send(buf, { binary: true });
     }
 }
 
@@ -115,19 +145,12 @@ function loadData(){
             const fallbackName = path.basename(file, ".bin");
             const fullPath = path.join(CACHE_DIR, file);
             try{
-                const compressed = fs.readFileSync(fullPath);
-                const parsed = JSON.parse(zlib.gunzipSync(compressed).toString("utf8"));
-                const worldName = (!Array.isArray(parsed) && typeof parsed?.world === "string" && parsed.world.trim()) ? parsed.world.trim() : fallbackName;
-                const entries = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.chunks) ? parsed.chunks : []);
-                const storage = getWorldStorage(worldName);
-                for(const entry of entries){
-                    const chunk = entry && entry.chunk ? entry.chunk : entry;
-                    if(chunk && chunk.x !== undefined && chunk.z !== undefined){
-                        if(!chunk.world) chunk.world = worldName;
-                        storage.set(`${chunk.x}:${chunk.z}`, chunk);
-                    }
-                }
-                console.log(`[System] [${worldName}] Loaded ${storage.size} chunks`);
+                const inflated = zlib.gunzipSync(fs.readFileSync(fullPath));
+                const decoded = decodeDiskWorld(inflated, fallbackName);
+                ingestPalette(decoded.palette);
+                const storage = getWorldStorage(decoded.world);
+                for(const chunk of decoded.chunks) storage.set(`${chunk.x}:${chunk.z}`, chunk);
+                console.log(`[System] [${decoded.world}] Loaded ${storage.size} chunks`);
             }catch(err){
                 console.error(`[System] Failed to load ${file}:`, err.message);
             }
@@ -144,6 +167,7 @@ async function saveDataAsync(){
         await fs.promises.mkdir(CACHE_DIR, { recursive: true });
         const targets = Array.from(dirtyWorlds);
         dirtyWorlds.clear();
+        const palEntries = Array.from(globalPalette.entries());
         for(const worldName of targets){
             const chunkMap = worldManagers.get(worldName);
             if(!chunkMap || chunkMap.size === 0) continue;
@@ -152,11 +176,11 @@ async function saveDataAsync(){
             if(!fullPath.startsWith(CACHE_DIR + path.sep)) continue;
             const tmpPath = `${fullPath}.tmp`;
             try{
-                const jsonString = JSON.stringify({ version: 2, world: worldName, chunks: Array.from(chunkMap.values()) });
-                const compressed = await new Promise((resolve, reject) => zlib.gzip(jsonString, { level: 6 }, (err, buf) => err ? reject(err) : resolve(buf)));
+                const raw = encodeDiskWorld(worldName, Array.from(chunkMap.values()), palEntries);
+                const compressed = await new Promise((resolve, reject) => zlib.gzip(raw, { level: 6 }, (err, buf) => err ? reject(err) : resolve(buf)));
                 await fs.promises.writeFile(tmpPath, compressed);
                 await fs.promises.rename(tmpPath, fullPath);
-                console.log(`[System] Saved ${fileName} (${chunkMap.size} chunks)`);
+                console.log(`[System] Saved ${fileName} (${chunkMap.size} chunks, SVW2)`);
             }catch(e){
                 dirtyWorlds.add(worldName);
                 console.error(`[System] Failed to save ${worldName}:`, e.message);
@@ -174,6 +198,7 @@ function saveDataSync(){
     }catch(_){
         return;
     }
+    const palEntries = Array.from(globalPalette.entries());
     for(const worldName of Array.from(dirtyWorlds)){
         const chunkMap = worldManagers.get(worldName);
         if(!chunkMap || chunkMap.size === 0) continue;
@@ -182,12 +207,12 @@ function saveDataSync(){
         if(!fullPath.startsWith(CACHE_DIR + path.sep)) continue;
         const tmpPath = `${fullPath}.tmp`;
         try{
-            const jsonString = JSON.stringify({ version: 2, world: worldName, chunks: Array.from(chunkMap.values()) });
-            const compressed = zlib.gzipSync(jsonString, { level: 6 });
+            const raw = encodeDiskWorld(worldName, Array.from(chunkMap.values()), palEntries);
+            const compressed = zlib.gzipSync(raw, { level: 6 });
             fs.writeFileSync(tmpPath, compressed);
             fs.renameSync(tmpPath, fullPath);
             dirtyWorlds.delete(worldName);
-            console.log(`[System] Saved ${fileName} (${chunkMap.size} chunks)`);
+            console.log(`[System] Saved ${fileName} (${chunkMap.size} chunks, SVW2)`);
         }catch(e){
             console.error(`[System] Failed to save ${worldName}:`, e.message);
         }
@@ -203,10 +228,11 @@ function syncWorldToViewer(ws, worldName){
     meta.world = targetWorld;
     const chunkMap = worldManagers.get(targetWorld);
     const allChunks = chunkMap ? Array.from(chunkMap.values()) : [];
-    sendJson(ws, { type: "world.active", body: { world: targetWorld, totalChunks: allChunks.length } });
+    sendJson(ws, { type: "world.active", body: { world: targetWorld, totalChunks: allChunks.length, tileEngine: false } });
+    if(globalPalette.size > 0) sendBinary(ws, encodePaletteFrame(Array.from(globalPalette.entries()), true));
     if(allChunks.length === 0) return;
-    console.log(`[Sync] Sending ${allChunks.length} chunks (${targetWorld}) to viewer...`);
-    const BATCH_SIZE = 50;
+    console.log(`[Sync] Sending ${allChunks.length} chunks (${targetWorld}, SVB1) to viewer...`);
+    const BATCH_SIZE = 64;
     let index = 0;
     function sendNextBatch(){
         if(ws.readyState !== WebSocket.OPEN) return;
@@ -214,7 +240,7 @@ function syncWorldToViewer(ws, worldName){
         if(!current || current.syncSeq !== seq) return;
         if(index >= allChunks.length) return;
         const batch = allChunks.slice(index, index + BATCH_SIZE);
-        ws.send(JSON.stringify({ type: "sector", body: { world: targetWorld, chunks: batch } }));
+        sendBinary(ws, encodeChunkBatch(targetWorld, batch, [], true));
         index += BATCH_SIZE;
         setImmediate(sendNextBatch);
     }
@@ -245,7 +271,7 @@ function handleServerLogin(ws, body){
     serverName = String(body?.name || "Altay Server");
     players.clear();
     console.log(`[Auth] Server connected: ${serverName}`);
-    sendJson(ws, { type: "login.server", body: { status: true, message: "Connected to Supervisor", req_sync: true } });
+    sendJson(ws, { type: "login.server", body: { status: true, message: "Connected to Supervisor", req_sync: true, binaryProtocol: "SVB1" } });
     broadcastToViewers({ type: "server.status", body: { connected: true, name: serverName } });
     broadcastToViewers({ type: "info", body: buildInfoPayload() });
 }
@@ -264,7 +290,7 @@ function handleViewerLogin(ws, body){
     const role = isAdmin ? "admin" : "viewer";
     viewers.set(ws, { authed: true, role, world: requestedWorld, name: String(body?.name || "Viewer"), syncSeq: 0 });
     console.log(`[Auth] Viewer connected (role=${role}, world=${requestedWorld})`);
-    sendJson(ws, { type: "login.viewer", body: { status: true, role, adminAuthRequired: Boolean(ADMIN_TOKEN), viewerAuthRequired: Boolean(VIEWER_TOKEN), serverConnected: Boolean(serverClient), serverName, worlds, activeWorld: requestedWorld } });
+    sendJson(ws, { type: "login.viewer", body: { status: true, role, engine: "node", binaryProtocol: "SVB1", tileEngine: false, adminAuthRequired: Boolean(ADMIN_TOKEN), viewerAuthRequired: Boolean(VIEWER_TOKEN), serverConnected: Boolean(serverClient), serverName, worlds, activeWorld: requestedWorld } });
     sendJson(ws, { type: "info", body: buildInfoPayload() });
     if(logHistory.length > 0) sendJson(ws, { type: "log.history", body: { entries: logHistory } });
     syncWorldToViewer(ws, requestedWorld);
@@ -272,11 +298,35 @@ function handleViewerLogin(ws, body){
     broadcastToViewers({ type: "info", body: buildInfoPayload() });
 }
 
+function handleServerBinary(buf){
+    const decoded = decodeBinaryFrame(buf);
+    if(!decoded) return;
+    if(decoded.opcode === OP_PALETTE){
+        const added = ingestPalette(decoded.palette);
+        if(added.length > 0) broadcastBinaryToViewers(encodePaletteFrame(added, false));
+        return;
+    }
+    if(decoded.opcode === OP_CHUNKS && decoded.chunks.length > 0){
+        const wName = String(decoded.world || "world").trim() || "world";
+        const addedPal = ingestPalette(decoded.palette);
+        const storage = getWorldStorage(wName);
+        for(const ch of decoded.chunks) storage.set(`${ch.x}:${ch.z}`, ch);
+        dirtyWorlds.add(wName);
+        const frame = encodeChunkBatch(wName, decoded.chunks, addedPal, true);
+        broadcastBinaryToViewers(frame, (meta) => meta.world === wName);
+    }
+}
+
 function handleServerPacket(packet){
     const { type, body } = packet;
     if(type === "info"){
         lastServerInfo = body || null;
         broadcastToViewers({ type: "info", body: buildInfoPayload() });
+        return;
+    }
+    if(type === "palette" && body?.palette){
+        const added = ingestPalette(body.palette);
+        if(added.length > 0) broadcastBinaryToViewers(encodePaletteFrame(added, false));
         return;
     }
     if(type === "log" && body?.message !== undefined){
@@ -297,29 +347,32 @@ function handleServerPacket(packet){
         return;
     }
     if(type === "chunk" && body?.chunk){
-        const wName = String(body.chunk.world || "world").trim() || "world";
-        body.chunk.world = wName;
-        const storage = getWorldStorage(wName);
-        storage.set(`${body.chunk.x}:${body.chunk.z}`, body.chunk);
-        dirtyWorlds.add(wName);
-        broadcastToViewers(packet, (meta) => meta.world === wName);
+        const addedPal = ingestPalette(body.chunk.palette);
+        const packed = packLegacyChunk(body.chunk, body.chunk.world || "world");
+        if(!packed) return;
+        const storage = getWorldStorage(packed.world);
+        storage.set(`${packed.x}:${packed.z}`, packed);
+        dirtyWorlds.add(packed.world);
+        broadcastBinaryToViewers(encodeChunkBatch(packed.world, [packed], addedPal, true), (meta) => meta.world === packed.world);
         return;
     }
     if(type === "sector" && Array.isArray(body?.chunks)){
         const grouped = new Map();
-        for(const chunk of body.chunks){
-            if(!chunk || chunk.x === undefined || chunk.z === undefined) continue;
-            const wName = String(chunk.world || body.world || "world").trim() || "world";
-            chunk.world = wName;
-            const storage = getWorldStorage(wName);
-            storage.set(`${chunk.x}:${chunk.z}`, chunk);
-            dirtyWorlds.add(wName);
-            if(!grouped.has(wName)) grouped.set(wName, []);
-            grouped.get(wName).push(chunk);
+        const addedPal = [];
+        for(const raw of body.chunks){
+            if(raw?.palette) addedPal.push(...ingestPalette(raw.palette));
+            const packed = packLegacyChunk(raw, body.world || "world");
+            if(!packed) continue;
+            const storage = getWorldStorage(packed.world);
+            storage.set(`${packed.x}:${packed.z}`, packed);
+            dirtyWorlds.add(packed.world);
+            if(!grouped.has(packed.world)) grouped.set(packed.world, []);
+            grouped.get(packed.world).push(packed);
         }
         for(const [wName, list] of grouped.entries()){
-            broadcastToViewers({ type: "sector", body: { world: wName, chunks: list, entities: body.entities } }, (meta) => meta.world === wName);
+            broadcastBinaryToViewers(encodeChunkBatch(wName, list, addedPal, true), (meta) => meta.world === wName);
         }
+        if(Array.isArray(body.entities) && body.entities.length > 0) broadcastToViewers({ type: "sector", body: { entities: body.entities } });
         return;
     }
     if(type === "player.join" && body?.eid !== undefined){
@@ -408,21 +461,52 @@ function handlePacket(ws, packet){
     handleViewerPacket(ws, meta, packet);
 }
 
+function lookupBlock(worldName, wx, wz){
+    const storage = worldManagers.get(worldName);
+    if(!storage) return null;
+    const cx = Math.floor(wx / 16);
+    const cz = Math.floor(wz / 16);
+    const chunk = storage.get(`${cx}:${cz}`);
+    if(!chunk) return null;
+    const rx = ((wx % 16) + 16) % 16;
+    const rz = ((wz % 16) + 16) % 16;
+    const idx = (rx << 4) | rz;
+    const id = chunk.ids[idx];
+    const rawName = globalPalette.get(id);
+    return { world: worldName, x: wx, z: wz, y: chunk.ys[idx], d: chunk.ds[idx], id, block: rawName ? rawName.replace(/^minecraft:/i, "") : `block#${id}`, chunkX: cx, chunkZ: cz };
+}
+
 const server = http.createServer((req, res) => {
-    const urlPath = (req.url || "/").split("?")[0];
+    const parsedUrl = new URL(req.url || "/", "http://127.0.0.1");
+    const urlPath = parsedUrl.pathname;
     if(urlPath === "/config.json"){
-        const payload = JSON.stringify({ host: ATLAS_HOST || null, bindHost: ATLAS_BIND_HOST, wsPort: WS_PORT, webPort: WEB_PORT, wsUrl: PUBLIC_WS_URL || null, viewerAuthRequired: Boolean(VIEWER_TOKEN), adminAuthRequired: Boolean(ADMIN_TOKEN) });
+        const payload = JSON.stringify({ engine: "node", binaryProtocol: "SVB1", tileEngine: false, host: ATLAS_HOST || null, bindHost: ATLAS_BIND_HOST, wsPort: WS_PORT, webPort: WEB_PORT, wsUrl: PUBLIC_WS_URL || null, viewerAuthRequired: Boolean(VIEWER_TOKEN), adminAuthRequired: Boolean(ADMIN_TOKEN) });
         res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
         res.end(payload);
         return;
     }
     if(urlPath === "/health"){
-        const payload = JSON.stringify({ status: "ok", serverConnected: Boolean(serverClient), viewers: viewers.size, worlds: getWorldNames().length, chunks: getTotalChunks() });
+        const payload = JSON.stringify({ status: "ok", engine: "node", binaryProtocol: "SVB1", tileEngine: false, serverConnected: Boolean(serverClient), viewers: viewers.size, worlds: getWorldNames().length, chunks: getTotalChunks() });
         res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
         res.end(payload);
         return;
     }
-    const filePath = resolveStaticPath(urlPath);
+    if(urlPath === "/api/block"){
+        const w = String(parsedUrl.searchParams.get("world") || "").trim();
+        const x = Number(parsedUrl.searchParams.get("x"));
+        const z = Number(parsedUrl.searchParams.get("z"));
+        if(!w || !Number.isFinite(x) || !Number.isFinite(z)){
+            res.writeHead(400, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ found: false }));
+            return;
+        }
+        const cell = lookupBlock(w, Math.floor(x), Math.floor(z));
+        res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+        res.end(JSON.stringify(cell ? { found: true, ...cell } : { found: false }));
+        return;
+    }
+    const rawPath = (req.url || "/").split("?")[0];
+    const filePath = resolveStaticPath(rawPath);
     if(!filePath){
         res.writeHead(403, { "Content-Type": "text/plain" });
         res.end("403 Forbidden");
@@ -442,13 +526,13 @@ const server = http.createServer((req, res) => {
 
 server.listen(WEB_PORT, ATLAS_BIND_HOST, () => {
     const displayHost = ATLAS_HOST || "127.0.0.1";
-    console.log(`[Supervisor] Web: http://${displayHost}:${WEB_PORT}`);
-    console.log(`[Supervisor] Config: http://${displayHost}:${WEB_PORT}/config.json`);
-    console.log(`[Supervisor] Health: http://${displayHost}:${WEB_PORT}/health`);
+    console.log(`[Supervisor:Node] Web: http://${displayHost}:${WEB_PORT}`);
+    console.log(`[Supervisor:Node] Config: http://${displayHost}:${WEB_PORT}/config.json`);
+    console.log(`[Supervisor:Node] Health: http://${displayHost}:${WEB_PORT}/health`);
 });
 
 const wss = new WebSocket.Server({ host: ATLAS_BIND_HOST, port: WS_PORT, maxPayload: MAX_WS_PAYLOAD });
-console.log(`[Supervisor] WS: ws://${ATLAS_HOST || "127.0.0.1"}:${WS_PORT} (serverAuth=${Boolean(SERVER_TOKEN)}, adminAuth=${Boolean(ADMIN_TOKEN)}, viewerAuth=${Boolean(VIEWER_TOKEN)})`);
+console.log(`[Supervisor:Node] WS: ws://${ATLAS_HOST || "127.0.0.1"}:${WS_PORT} (SVB1, serverAuth=${Boolean(SERVER_TOKEN)}, adminAuth=${Boolean(ADMIN_TOKEN)}, viewerAuth=${Boolean(VIEWER_TOKEN)})`);
 
 loadData();
 const autosaveTimer = setInterval(() => { saveDataAsync(); }, AUTOSAVE_MS);
@@ -470,13 +554,17 @@ process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
 
 wss.on("connection", (ws) => {
-    sendJson(ws, { type: "challenge", body: { viewerAuthRequired: Boolean(VIEWER_TOKEN), adminAuthRequired: Boolean(ADMIN_TOKEN) } });
-    ws.on("message", (message) => {
+    sendJson(ws, { type: "challenge", body: { engine: "node", binaryProtocol: "SVB1", tileEngine: false, viewerAuthRequired: Boolean(VIEWER_TOKEN), adminAuthRequired: Boolean(ADMIN_TOKEN) } });
+    ws.on("message", (message, isBinary) => {
         try{
-            const text = typeof message === "string" ? message : message.toString("utf8");
-            handlePacket(ws, JSON.parse(text));
+            const buf = Buffer.isBuffer(message) ? message : Buffer.from(message);
+            if(isBinary || isBinaryFrame(buf)){
+                if(ws === serverClient) handleServerBinary(buf);
+                return;
+            }
+            handlePacket(ws, JSON.parse(buf.toString("utf8")));
         }catch(e){
-            console.error("[WS] Invalid JSON:", e.message);
+            console.error("[WS] Invalid message:", e.message);
         }
     });
     ws.on("close", () => {

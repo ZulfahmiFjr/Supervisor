@@ -4,7 +4,7 @@ export const RenderSettings = {
     BLOCK_RESOLUTION: 1,
     CHUNK_SIZE: 16,
     CHUNKS_IN_BUFFER: 16,
-    CHUNK_RENDER_RATE: 24,
+    CHUNK_RENDER_RATE: 32,
 };
 
 export class Renderer{
@@ -16,6 +16,9 @@ export class Renderer{
         this.assets = assetManager;
         this.viewport = new Viewport(canvas.width || 1, canvas.height || 1);
         this.buffers = new Map();
+        this.serverTiles = new Map();
+        this.tileEngine = false;
+        this.tileBaseUrl = '/tiles';
         this.chunkRenderQueue = [];
         this.showGrid = true;
         this.showOutlines = false;
@@ -38,8 +41,41 @@ export class Renderer{
         this.viewport.resize(safeW, safeH);
     }
 
+    setTileEngine(enabled, baseUrl = '/tiles'){
+        this.tileEngine = Boolean(enabled);
+        this.tileBaseUrl = baseUrl || '/tiles';
+    }
+
     setActiveWorld(worldName){
-        this.activeWorld = worldName || 'world';
+        const next = worldName || 'world';
+        if(this.activeWorld !== next){
+            this.activeWorld = next;
+            this.serverTiles.clear();
+        }
+    }
+
+    setServerTileManifest(worldName, tiles){
+        this.activeWorld = worldName || this.activeWorld;
+        this.serverTiles.clear();
+        if(!Array.isArray(tiles)) return;
+        for(let i = 0; i < tiles.length; i++){
+            const t = tiles[i];
+            if(t && Number.isFinite(t.tx) && Number.isFinite(t.tz)) this.markServerTileDirty(t.tx, t.tz, t.rev || 1);
+        }
+    }
+
+    markServerTileDirty(tx, tz, rev){
+        const key = `${tx}:${tz}`;
+        const prev = this.serverTiles.get(key);
+        const nextRev = Number.isFinite(rev) ? rev : ((prev?.rev || 0) + 1);
+        this.serverTiles.set(key, { x: tx, y: tz, rev: nextRev, img: prev?.img || null, loading: false, loadedRev: prev?.loadedRev || 0, styleKey: prev?.styleKey || '' });
+    }
+
+    invalidateServerTileStyles(){
+        for(const tile of this.serverTiles.values()){
+            tile.styleKey = '';
+            tile.loading = false;
+        }
     }
 
     setFollowPlayer(eid){
@@ -53,17 +89,27 @@ export class Renderer{
 
     clearBuffers(){
         this.buffers.clear();
+        this.serverTiles.clear();
         this.chunkRenderQueue = [];
     }
 
     rebuildFromChunks(chunks){
-        this.clearBuffers();
+        if(this.tileEngine){
+            this.invalidateServerTileStyles();
+            return;
+        }
+        this.buffers.clear();
+        this.chunkRenderQueue = [];
         if(!Array.isArray(chunks)) return;
         for(let i = 0; i < chunks.length; i++) this.chunkRenderQueue.push(chunks[i]);
     }
 
     queueChunk(chunk){
-        if(chunk) this.chunkRenderQueue.push(chunk);
+        if(!this.tileEngine && chunk) this.chunkRenderQueue.push(chunk);
+    }
+
+    getBufferCount(){
+        return this.tileEngine ? this.serverTiles.size : this.buffers.size;
     }
 
     render(fps, players){
@@ -73,8 +119,12 @@ export class Renderer{
         }
         this.ctx.fillStyle = '#0f172a';
         this.ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
-        this._processChunkQueue();
-        this._renderBuffers();
+        if(this.tileEngine){
+            this._renderServerTiles();
+        }else{
+            this._processChunkQueue();
+            this._renderBuffers();
+        }
         if(this.showGrid) this._renderGrid();
         if(this.showOutlines) this._renderBufferOutlines();
         if(this.showAxis) this._renderAxis();
@@ -82,6 +132,49 @@ export class Renderer{
         if(this.showCrosshair) this._renderCrosshair();
         this._renderHUD(fps);
         if(this.showCoords && this.hoverInfo) this._renderHoverTooltip();
+    }
+
+    _getTileStyleKey(){
+        const h = this.blockPainter.hillshadeEnabled ? 1 : 0;
+        const c = this.blockPainter.contourEnabled ? 1 : 0;
+        const w = this.blockPainter.waterDepthEnabled ? 1 : 0;
+        return `h=${h}&c=${c}&w=${w}`;
+    }
+
+    _loadServerTile(tile, styleKey){
+        tile.loading = true;
+        const targetRev = tile.rev;
+        const img = new Image();
+        img.decoding = 'async';
+        img.onload = () => {
+            tile.img = img;
+            tile.loadedRev = targetRev;
+            tile.styleKey = styleKey;
+            tile.loading = false;
+        };
+        img.onerror = () => {
+            tile.loading = false;
+            tile.loadedRev = targetRev;
+            tile.styleKey = styleKey;
+        };
+        img.src = `${this.tileBaseUrl}/${encodeURIComponent(this.activeWorld)}/${tile.x}/${tile.y}.png?v=${targetRev}&${styleKey}`;
+    }
+
+    _renderServerTiles(){
+        this.ctx.imageSmoothingEnabled = false;
+        const totalOffX = this.viewport.offsetX + this.viewport.tempOffsetX;
+        const totalOffY = this.viewport.offsetY + this.viewport.tempOffsetY;
+        const screenSize = this.BUFFER_PIXEL_SIZE * this.viewport.scale;
+        const styleKey = this._getTileStyleKey();
+        for(const tile of this.serverTiles.values()){
+            const screenX = (tile.x * screenSize) + totalOffX;
+            const screenY = (tile.y * screenSize) + totalOffY;
+            if(!this.viewport.isVisible(screenX, screenY, screenSize, screenSize)) continue;
+            if(!tile.loading && (tile.loadedRev < tile.rev || tile.styleKey !== styleKey)) this._loadServerTile(tile, styleKey);
+            if(tile.img && tile.img.complete && tile.img.naturalWidth > 0){
+                this.ctx.drawImage(tile.img, screenX, screenY, screenSize, screenSize);
+            }
+        }
     }
 
     _getBuffer(bufferX, bufferY){
@@ -253,7 +346,8 @@ export class Renderer{
         const totalOffX = this.viewport.offsetX + this.viewport.tempOffsetX;
         const totalOffY = this.viewport.offsetY + this.viewport.tempOffsetY;
         const size = this.BUFFER_PIXEL_SIZE * this.viewport.scale;
-        for(const buffer of this.buffers.values()){
+        const list = this.tileEngine ? this.serverTiles.values() : this.buffers.values();
+        for(const buffer of list){
             const screenX = (buffer.x * size) + totalOffX;
             const screenY = (buffer.y * size) + totalOffY;
             if(this.viewport.isVisible(screenX, screenY, size, size)) this.ctx.strokeRect(screenX, screenY, size, size);
@@ -263,7 +357,8 @@ export class Renderer{
     _renderHUD(fps){
         const zoomPct = Math.round((this.viewport.scale / this.viewport.defaultScale) * 100);
         const queued = this.chunkRenderQueue.length;
-        const text = `${this.activeWorld} | ${fps} FPS | ${zoomPct}%${queued > 0 ? ` | Q:${queued}` : ''}`;
+        const mode = this.tileEngine ? 'RS-TILE' : 'SVB1-2D';
+        const text = `${mode} | ${this.activeWorld} | ${fps} FPS | ${zoomPct}%${queued > 0 ? ` | Q:${queued}` : ''}`;
         this.ctx.font = '12px ui-monospace, SFMono-Regular, Menlo, monospace';
         const w = this.ctx.measureText(text).width + 16;
         this.ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';

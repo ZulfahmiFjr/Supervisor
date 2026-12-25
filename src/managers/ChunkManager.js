@@ -60,9 +60,14 @@ export class ChunkManager{
         const cx = Math.floor(worldX / 16);
         const cz = Math.floor(worldZ / 16);
         const chunk = this.getChunk(cx, cz, worldName);
-        if(!chunk || !chunk.layer) return null;
+        if(!chunk) return null;
         const rx = MathUtils.mod(worldX, 16);
         const rz = MathUtils.mod(worldZ, 16);
+        if(chunk.ids && chunk.ys && chunk.ds){
+            const idx = (rx << 4) | rz;
+            return { id: chunk.ids[idx], y: chunk.ys[idx], d: chunk.ds[idx], chunkX: cx, chunkZ: cz };
+        }
+        if(!chunk.layer) return null;
         const cell = chunk.layer?.[rx]?.[rz];
         if(!cell) return null;
         const id = cell.id !== undefined ? cell.id : Object.values(cell)[0];

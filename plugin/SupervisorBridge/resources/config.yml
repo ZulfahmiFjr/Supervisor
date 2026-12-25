@@ -1,0 +1,23 @@
+# konfigurasi koneksi ke backend Supervisor (Rust atau Node)
+host: "127.0.0.1"
+port: 27095
+tls: false
+path: "/"
+token: ""
+server-name: "Altay Server"
+
+# interval dan performa sinkronisasi biar main thread tetep 20 TPS
+tick-interval: 2
+reconnect-seconds: 5
+max-chunks-per-tick: 4
+info-interval-ticks: 40
+player-pos-interval-ticks: 6
+initial-sync-radius: 6
+compress-binary: true
+
+# integrasi fitur dashboard
+forward-logs: true
+allow-remote-commands: true
+
+# path opsional library native Rust FFI (kosongkan biar auto detect)
+native-library: ""

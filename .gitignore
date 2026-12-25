@@ -2,7 +2,7 @@
 .DS_Store
 Thumbs.db
 
-# log output dari supervisor (Node.js)
+# log output dari supervisor
 supervisor.stdout.log
 supervisor.stderr.log
 
@@ -12,9 +12,13 @@ npm-debug.log*
 # dependencies
 node_modules/
 
-# build output (vite)
+# build output (vite, rust, phar)
 dist/
 dist-ssr/
+target/
+engine-rs/target/
+plugin/SupervisorBridge/native/build/
+*.phar
 
 # runtime data, plugin atlas
 cache/
@@ -29,5 +33,5 @@ skins/
 .vscode/
 .idea/
 
-#local
+# local
 supervisor*.zip

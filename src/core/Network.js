@@ -1,3 +1,5 @@
+import { decodeBinaryFrame, BinaryOpcodes } from './BinaryProtocol.js';
+
 const TOKEN_STORAGE_KEY = 'supervisor_auth_token';
 
 export class Network{
@@ -14,6 +16,9 @@ export class Network{
         this.serverConnected = false;
         this.serverName = '';
         this.role = 'viewer';
+        this.engine = 'node';
+        this.tileEngine = false;
+        this.worldChunkCount = 0;
         this.adminAuthRequired = false;
         this.viewerAuthRequired = false;
         this.lastInfo = null;
@@ -59,8 +64,10 @@ export class Network{
         if(!target) return;
         this.app.chunkManager.setActiveWorld(target);
         this.app.renderer.setActiveWorld(target);
-        const existing = this.app.chunkManager.getAllChunks(target);
-        this.app.renderer.rebuildFromChunks(existing);
+        if(!this.tileEngine){
+            const existing = this.app.chunkManager.getAllChunks(target);
+            this.app.renderer.rebuildFromChunks(existing);
+        }
         this.app.ui.setActiveWorld(target);
         if(this.isConnected) this.send('world.select', { world: target });
     }
@@ -85,6 +92,7 @@ export class Network{
         this.url = this.manualUrl || await this._resolveWsUrl();
         this.app.ui.setConnectionStatus('connecting');
         this.socket = new WebSocket(this.url);
+        this.socket.binaryType = 'arraybuffer';
         this.socket.onopen = () => {
             this.isConnected = true;
             this.app.ui.setConnectionStatus('online');
@@ -103,6 +111,14 @@ export class Network{
             console.error('[Network] WebSocket Error:', err);
         };
         this.socket.onmessage = (event) => {
+            if(event.data instanceof ArrayBuffer){
+                this._handleBinary(event.data);
+                return;
+            }
+            if(event.data instanceof Blob){
+                event.data.arrayBuffer().then((buf) => this._handleBinary(buf)).catch((err) => console.error('[Network] Binary blob error:', err));
+                return;
+            }
             try{
                 this._handlePacket(JSON.parse(event.data));
             }catch(err){
@@ -122,6 +138,7 @@ export class Network{
         this.isAuthed = false;
         this.serverConnected = false;
         this.role = 'viewer';
+        this.worldChunkCount = 0;
         this.app.entityManager.clear();
         this.app.chunkManager.clear();
         this.app.renderer.clearBuffers();
@@ -145,6 +162,9 @@ export class Network{
                 const cfg = await res.json();
                 this.adminAuthRequired = Boolean(cfg?.adminAuthRequired);
                 this.viewerAuthRequired = Boolean(cfg?.viewerAuthRequired);
+                this.engine = cfg?.engine || 'node';
+                this.tileEngine = Boolean(cfg?.tileEngine);
+                this.app.renderer.setTileEngine(this.tileEngine, '/tiles');
                 if(cfg?.wsUrl) return cfg.wsUrl;
                 const targetHost = cfg?.host || host;
                 if(cfg?.wsPort) return `${proto}://${targetHost}:${cfg.wsPort}`;
@@ -162,12 +182,35 @@ export class Network{
         }, 1000);
     }
 
+    async _handleBinary(buffer){
+        try{
+            const frame = await decodeBinaryFrame(buffer);
+            if(!frame) return;
+            if(frame.palette) this.app.renderer.blockPainter.ingestPalette(frame.palette);
+            if(frame.opcode === BinaryOpcodes.CHUNKS && Array.isArray(frame.chunks)){
+                const active = this.app.chunkManager.getActiveWorld();
+                for(let i = 0; i < frame.chunks.length; i++){
+                    const chunk = this.app.chunkManager.addChunk(frame.chunks[i]);
+                    if(!this.tileEngine && chunk.world === active) this.app.renderer.queueChunk(chunk);
+                }
+                this.app.ui.setWorlds(this.app.chunkManager.getWorlds(), active);
+            }
+        }catch(err){
+            console.error('[Network] Binary frame decode error:', err);
+        }
+    }
+
     _handlePacket(packet){
         const { type, body } = packet;
         switch(type){
             case 'challenge':
                 this.adminAuthRequired = Boolean(body?.adminAuthRequired);
                 this.viewerAuthRequired = Boolean(body?.viewerAuthRequired);
+                if(body?.engine) this.engine = body.engine;
+                if(body?.tileEngine !== undefined){
+                    this.tileEngine = Boolean(body.tileEngine);
+                    this.app.renderer.setTileEngine(this.tileEngine, '/tiles');
+                }
                 break;
             case 'login.viewer':
                 this.adminAuthRequired = Boolean(body?.adminAuthRequired);
@@ -182,6 +225,11 @@ export class Network{
                 }
                 this.isAuthed = true;
                 this.role = body.role || 'viewer';
+                this.engine = body.engine || this.engine;
+                if(body.tileEngine !== undefined){
+                    this.tileEngine = Boolean(body.tileEngine);
+                    this.app.renderer.setTileEngine(this.tileEngine, '/tiles');
+                }
                 this.serverConnected = Boolean(body.serverConnected);
                 this.serverName = body.serverName || '';
                 this.app.ui.setRole(this.role, this.adminAuthRequired);
@@ -225,17 +273,35 @@ export class Network{
                 break;
             case 'world.active':
                 if(body?.world){
+                    this.worldChunkCount = Number(body.totalChunks || 0);
                     this.app.chunkManager.setActiveWorld(body.world);
                     this.app.renderer.setActiveWorld(body.world);
-                    this.app.renderer.rebuildFromChunks(this.app.chunkManager.getAllChunks(body.world));
+                    if(body.tileEngine !== undefined){
+                        this.tileEngine = Boolean(body.tileEngine);
+                        this.app.renderer.setTileEngine(this.tileEngine, '/tiles');
+                    }
+                    if(this.tileEngine){
+                        this.app.renderer.setServerTileManifest(body.world, body.tiles || []);
+                    }else{
+                        this.app.renderer.rebuildFromChunks(this.app.chunkManager.getAllChunks(body.world));
+                    }
                     this.app.ui.setActiveWorld(body.world);
+                }
+                break;
+            case 'tile.dirty':
+                if(body?.world === this.app.chunkManager.getActiveWorld() && Array.isArray(body.tiles)){
+                    if(Number.isFinite(body.totalChunks)) this.worldChunkCount = body.totalChunks;
+                    for(let i = 0; i < body.tiles.length; i++){
+                        const t = body.tiles[i];
+                        this.app.renderer.markServerTileDirty(t.tx, t.tz, t.rev);
+                    }
                 }
                 break;
             case 'chunk':
                 if(body?.chunk){
                     const chunk = this.app.chunkManager.addChunk(body.chunk);
                     this.app.ui.setWorlds(this.app.chunkManager.getWorlds(), this.app.chunkManager.getActiveWorld());
-                    if(chunk.world === this.app.chunkManager.getActiveWorld()) this.app.renderer.queueChunk(chunk);
+                    if(!this.tileEngine && chunk.world === this.app.chunkManager.getActiveWorld()) this.app.renderer.queueChunk(chunk);
                 }
                 break;
             case 'sector':
@@ -331,7 +397,7 @@ export class Network{
                 const raw = chunks[i];
                 if(fallbackWorld && !raw.world) raw.world = fallbackWorld;
                 const chunk = this.app.chunkManager.addChunk(raw);
-                if(chunk.world === active) this.app.renderer.queueChunk(chunk);
+                if(!this.tileEngine && chunk.world === active) this.app.renderer.queueChunk(chunk);
             }catch(_){}
         }
         this.app.ui.setWorlds(this.app.chunkManager.getWorlds(), active);
