@@ -149,7 +149,7 @@ fn encode_rgba_png(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>>{
     let mut enc = png::Encoder::new(&mut out, width, height);
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
-    enc.set_compression(png::Compression::Fast);
+    enc.set_compression(png::Compression::Default);
     let mut writer = enc.write_header().ok()?;
     writer.write_image_data(rgba).ok()?;
     drop(writer);
@@ -216,10 +216,8 @@ fn render_flat_2d(chunks: &DashMap<(i32, i32), ChunkData>, palette: &DashMap<u16
     let mut rgba = vec![0u8; TILE_HD_PIXELS * TILE_HD_PIXELS * 4];
     for lz in 0..TILE_LOGICAL{
         let gz = lz + (pad as usize);
-        let wz = base_wz + (lz as i32);
         for lx in 0..TILE_LOGICAL{
             let gx = lx + (pad as usize);
-            let wx = base_wx + (lx as i32);
             let cell = grid[gz * side + gx];
             if !cell.valid{ continue; }
             let vis = *vis_cache.entry(cell.id).or_insert_with(|| resolve_block_visual(cell.id, palette));
@@ -232,7 +230,7 @@ fn render_flat_2d(chunks: &DashMap<(i32, i32), ChunkData>, palette: &DashMap<u16
             }else{
                 1.0
             };
-            let mut rgb = shade_rgb(vis.rgb, shade * block_grain(wx, wz));
+            let mut rgb = shade_rgb(vis.rgb, shade);
             if use_water && cell.d > 0 && vis.is_water{ rgb = apply_water_depth(rgb, cell.d); }
             if use_contours{
                 let cr = grid[gz * side + (gx + 1)];
@@ -240,25 +238,23 @@ fn render_flat_2d(chunks: &DashMap<(i32, i32), ChunkData>, palette: &DashMap<u16
                 let band = cell.y.div_euclid(8);
                 if (cr.valid && cr.y.div_euclid(8) != band) || (cd.valid && cd.y.div_euclid(8) != band){ rgb = shade_rgb(rgb, 0.72); }
             }
-            let hi = shade_rgb(rgb, 1.04);
-            let lo = shade_rgb(rgb, 0.96);
             let r0 = (lz * 2) * TILE_HD_PIXELS + (lx * 2);
             let r1 = (lz * 2 + 1) * TILE_HD_PIXELS + (lx * 2);
             let o00 = r0 * 4;
             let o01 = (r0 + 1) * 4;
             let o10 = r1 * 4;
             let o11 = (r1 + 1) * 4;
-            rgba[o00] = hi[0]; rgba[o00 + 1] = hi[1]; rgba[o00 + 2] = hi[2]; rgba[o00 + 3] = 255;
+            rgba[o00] = rgb[0]; rgba[o00 + 1] = rgb[1]; rgba[o00 + 2] = rgb[2]; rgba[o00 + 3] = 255;
             rgba[o01] = rgb[0]; rgba[o01 + 1] = rgb[1]; rgba[o01 + 2] = rgb[2]; rgba[o01 + 3] = 255;
             rgba[o10] = rgb[0]; rgba[o10 + 1] = rgb[1]; rgba[o10 + 2] = rgb[2]; rgba[o10 + 3] = 255;
-            rgba[o11] = lo[0]; rgba[o11 + 1] = lo[1]; rgba[o11 + 2] = lo[2]; rgba[o11 + 3] = 255;
+            rgba[o11] = rgb[0]; rgba[o11 + 1] = rgb[1]; rgba[o11 + 2] = rgb[2]; rgba[o11 + 3] = 255;
         }
     }
     encode_rgba_png(&rgba, TILE_HD_PIXELS as u32, TILE_HD_PIXELS as u32)
 }
 
 fn render_relief_25d(chunks: &DashMap<(i32, i32), ChunkData>, palette: &DashMap<u16, String>, tx: i32, tz: i32, use_hillshade: bool, use_contours: bool, use_water: bool) -> Option<Vec<u8>>{
-    let pad = 16i32;
+    let pad = 24i32;
     let base_wx = tx * 256;
     let base_wz = tz * 256;
     let (grid, side, has_core) = build_padded_window(chunks, base_wx, base_wz, pad);
@@ -267,10 +263,8 @@ fn render_relief_25d(chunks: &DashMap<(i32, i32), ChunkData>, palette: &DashMap<
     let mut rgba = vec![0u8; TILE_HD_PIXELS * TILE_HD_PIXELS * 4];
     for lz in -8i32..(TILE_LOGICAL as i32){
         let gz = (lz + pad) as usize;
-        let wz = base_wz + lz;
         for lx in 0..TILE_LOGICAL{
             let gx = lx + (pad as usize);
-            let wx = base_wx + (lx as i32);
             let cell = grid[gz * side + gx];
             if !cell.valid{ continue; }
             let vis = *vis_cache.entry(cell.id).or_insert_with(|| resolve_block_visual(cell.id, palette));
@@ -286,6 +280,7 @@ fn render_relief_25d(chunks: &DashMap<(i32, i32), ChunkData>, palette: &DashMap<
             if use_hillshade{
                 let mut shadow = 1.0_f32;
                 for step in 1..=14usize{
+                    if gz < step || gx < step{ break; }
                     let sc = grid[(gz - step) * side + (gx - step)];
                     if sc.valid && (sc.y as f32) > (cell.y as f32) + (step as f32) * 1.15{
                         shadow = 0.66;
@@ -300,8 +295,7 @@ fn render_relief_25d(chunks: &DashMap<(i32, i32), ChunkData>, palette: &DashMap<
                 let ao = 1.0 - (ao_occ as f32) * 0.055;
                 factor *= shadow * ao;
             }
-            let grain = block_grain(wx, wz);
-            let mut top_rgb = shade_rgb(vis.rgb, (factor * grain * 1.04).min(1.18));
+            let mut top_rgb = shade_rgb(vis.rgb, (factor * 1.04).min(1.18));
             if use_water && cell.d > 0 && vis.is_water{ top_rgb = apply_water_depth(top_rgb, cell.d); }
             if use_contours{
                 let band = cell.y.div_euclid(8);
