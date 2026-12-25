@@ -1,240 +1,345 @@
-export class Network {
-    constructor(app) {
-        this.app = app; // reference ke main app state buat akses managers
+const TOKEN_STORAGE_KEY = 'supervisor_auth_token';
+
+export class Network{
+
+    constructor(app){
+        this.app = app;
         this.socket = null;
         this.url = '';
         this.manualUrl = null;
         this.reconnectTimer = null;
         this.viewportInterval = null;
-        // status state
         this.isConnected = false;
+        this.isAuthed = false;
+        this.serverConnected = false;
+        this.serverName = '';
+        this.role = 'viewer';
+        this.adminAuthRequired = false;
+        this.viewerAuthRequired = false;
+        this.lastInfo = null;
+        this.token = this._loadToken();
         window.atlas = this.app;
     }
 
-    sendConsoleCommand(cmdString) {
-        if (!cmdString || cmdString.trim() === "") return;
-        console.log(`[Network] Sending command: ${cmdString}`);
-        this.send('command', { 
-            command: cmdString 
-        });
+    _loadToken(){
+        try{
+            return sessionStorage.getItem(TOKEN_STORAGE_KEY) || '';
+        }catch(_){
+            return '';
+        }
     }
 
-    async connect(url) {
+    setToken(token){
+        this.token = typeof token === 'string' ? token.trim() : '';
+        try{
+            if(this.token) sessionStorage.setItem(TOKEN_STORAGE_KEY, this.token);
+            else sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+        }catch(_){}
+    }
+
+    submitToken(token){
+        this.setToken(token);
+        if(!this.isConnected){
+            this.connect(this.manualUrl);
+            return;
+        }
+        if(!this.isAuthed){
+            this.send('login.viewer', { name: 'Supervisor', world: this.app.chunkManager.getActiveWorld(), token: this.token });
+            return;
+        }
+        if(this.role !== 'admin' && this.adminAuthRequired){
+            this.send('auth.elevate', { token: this.token });
+            return;
+        }
+        this.send('login.viewer', { name: 'Supervisor', world: this.app.chunkManager.getActiveWorld(), token: this.token });
+    }
+
+    selectWorld(worldName){
+        const target = String(worldName || '').trim();
+        if(!target) return;
+        this.app.chunkManager.setActiveWorld(target);
+        this.app.renderer.setActiveWorld(target);
+        const existing = this.app.chunkManager.getAllChunks(target);
+        this.app.renderer.rebuildFromChunks(existing);
+        this.app.ui.setActiveWorld(target);
+        if(this.isConnected) this.send('world.select', { world: target });
+    }
+
+    sendConsoleCommand(cmdString){
+        if(!cmdString || cmdString.trim() === '') return;
+        if(this.role !== 'admin'){
+            this.app.ui.log('Mode Viewer (read-only). Buka kunci Token Admin untuk mengirim command.', 'error', 'server');
+            return;
+        }
+        this.send('command', { command: cmdString.trim() });
+    }
+
+    async connect(url){
         this.manualUrl = url ?? null;
-        // cleanup koneksi lama kalo ada
-        if (this.socket) {
-            try { this.socket.close(); } catch (_) {}
+        clearTimeout(this.reconnectTimer);
+        if(this.socket){
+            this.socket.onclose = null;
+            try{ this.socket.close(); }catch(_){}
             this.socket = null;
         }
         this.url = this.manualUrl || await this._resolveWsUrl();
-        console.log(`[Network] Connecting to ${this.url}...`);
+        this.app.ui.setConnectionStatus('connecting');
         this.socket = new WebSocket(this.url);
-        // event listeners
         this.socket.onopen = () => {
-            console.log("[Network] Connected!");
-            this.app.ui.log("Connected to Supervisor!", "success");
             this.isConnected = true;
-            // handshake login
-            this.send('login.viewer', { 
-                name: 'Supervisor', 
-                level: null 
-            });
-            // start viewport sync loop, 1 detik sekali
+            this.app.ui.setConnectionStatus('online');
+            this.app.ui.log(`Connected to Supervisor (${this.url})`, 'success', 'server');
+            this.send('login.viewer', { name: 'Supervisor', world: this.app.chunkManager.getActiveWorld(), token: this.token });
             this._startViewportSync();
-            // update UI, nanti kalo UIManager udah ada
-            // if (this.app.ui) this.app.ui.setConnectionStatus(true);
         };
-
         this.socket.onclose = (e) => {
-            console.warn(`[Network] Disconnected. Reason: ${e.reason || 'Unknown'}`);
-            this.app.ui.log(`Disconnected from server. Retrying...`, "error");
+            const reason = e.reason ? ` (${e.reason})` : '';
+            this.app.ui.log(`Disconnected from Supervisor${reason}. Reconnecting in 3s...`, 'error', 'server');
             this._cleanup();
-            // retry logic
             clearTimeout(this.reconnectTimer);
-            this.reconnectTimer = setTimeout(() => {
-            // kalo manualUrl ada, pake itu. kalo auto, resolve ulang config.json
-                this.connect(this.manualUrl);
-            }, 3000);
+            this.reconnectTimer = setTimeout(() => this.connect(this.manualUrl), 3000);
         };
-
         this.socket.onerror = (err) => {
-            console.error("[Network] WebSocket Error:", err);
-            // socket otomatis close setelah error, jadi logic retry ada di onclose
+            console.error('[Network] WebSocket Error:', err);
         };
-
         this.socket.onmessage = (event) => {
-            try {
-                const packet = JSON.parse(event.data);
-                this._handlePacket(packet);
-            } catch (err) {
-                console.error("[Network] Error decoding packet:", err);
+            try{
+                this._handlePacket(JSON.parse(event.data));
+            }catch(err){
+                console.error('[Network] Error decoding packet:', err);
             }
         };
     }
 
-    send(type, body) {
-        if (this.socket && this.socket.readyState === WebSocket.OPEN) {
+    send(type, body){
+        if(this.socket && this.socket.readyState === WebSocket.OPEN){
             this.socket.send(JSON.stringify({ type, body }));
         }
     }
 
-    // internal handlers
-    _cleanup() {
+    _cleanup(){
         this.isConnected = false;
-        this.app.entityManager.clear(); // bersihin data player kalo DC
-        this.app.chunkManager.clear(); // bersihin map kalo DC
-        if (this.viewportInterval) clearInterval(this.viewportInterval);
-        // if (this.app.ui) this.app.ui.setConnectionStatus(false);
+        this.isAuthed = false;
+        this.serverConnected = false;
+        this.role = 'viewer';
+        this.app.entityManager.clear();
+        this.app.chunkManager.clear();
+        this.app.renderer.clearBuffers();
+        this.app.renderer.setFollowPlayer(null);
+        if(this.viewportInterval) clearInterval(this.viewportInterval);
+        this.app.ui.setConnectionStatus('offline');
+        this.app.ui.setServerStatus(false, '');
+        this.app.ui.setRole(this.role, this.adminAuthRequired);
+        this.app.ui.renderPlayers();
     }
 
-    async _resolveWsUrl() {
-        const proto = window.location.protocol === "https:" ? "wss" : "ws";
-        const host = window.location.hostname || "localhost";
-        // kalo user isi manual
-        const input = document.getElementById("connection-input");
+    async _resolveWsUrl(){
+        const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
+        const host = window.location.hostname || 'localhost';
+        const input = document.getElementById('connection-input');
         const value = input?.value?.trim();
-        if (value && value !== "auto") return value;
-        // coba ambil dari server config, paling akurat
-        try {
-            const res = await fetch("/config.json", { cache: "no-store" });
-            if (res.ok) {
-            const cfg = await res.json();
-            if (cfg?.wsPort) return `${proto}://${host}:${cfg.wsPort}`;
+        if(value && value !== 'auto') return value;
+        try{
+            const res = await fetch('/config.json', { cache: 'no-store' });
+            if(res.ok){
+                const cfg = await res.json();
+                this.adminAuthRequired = Boolean(cfg?.adminAuthRequired);
+                this.viewerAuthRequired = Boolean(cfg?.viewerAuthRequired);
+                if(cfg?.wsUrl) return cfg.wsUrl;
+                const targetHost = cfg?.host || host;
+                if(cfg?.wsPort) return `${proto}://${targetHost}:${cfg.wsPort}`;
             }
-        } catch (_) {}
-        // fallback
-        if (window.location.port === "5173") {
-            console.log("[Network] Dev Mode detected, fallback ws:8080");
-            return `${proto}://${host}:27095`;
-        }
-        // fallback prod default kalo bener bener gak ada config
+        }catch(_){}
         return `${proto}://${host}:27095`;
     }
 
-    _startViewportSync() {
-        if (this.viewportInterval) clearInterval(this.viewportInterval);
+    _startViewportSync(){
+        if(this.viewportInterval) clearInterval(this.viewportInterval);
         this.viewportInterval = setInterval(() => {
-            if (!this.isConnected) return;
-            // ambil data dari renderer -> viewport logic
-            const vpPacket = this.app.renderer.viewport.toPacket(); 
-            // harus nambahin method .toPacket() di Viewport.js nanti biar ssuai protokol
+            if(!this.isConnected) return;
+            const vpPacket = this.app.renderer.viewport.toPacket(this.app.chunkManager.getActiveWorld());
             this.send('viewport', vpPacket);
         }, 1000);
     }
 
-    // packet handlers
-    _handlePacket(packet) {
+    _handlePacket(packet){
         const { type, body } = packet;
-        switch (type) {
+        switch(type){
+            case 'challenge':
+                this.adminAuthRequired = Boolean(body?.adminAuthRequired);
+                this.viewerAuthRequired = Boolean(body?.viewerAuthRequired);
+                break;
             case 'login.viewer':
-                if (body.status) console.log("[Auth] Login Success!");
-                else console.error("[Auth] Login Failed:", body.reason);
+                this.adminAuthRequired = Boolean(body?.adminAuthRequired);
+                this.viewerAuthRequired = Boolean(body?.viewerAuthRequired);
+                if(!body?.status){
+                    this.isAuthed = false;
+                    const errMsg = body?.reason || 'Token required';
+                    this.app.ui.log(`Auth failed: ${errMsg}`, 'error', 'server');
+                    this.app.ui.openAuthModal('Masukkan token akses untuk terhubung.');
+                    if(this.token) this.app.ui.showAuthError(errMsg);
+                    return;
+                }
+                this.isAuthed = true;
+                this.role = body.role || 'viewer';
+                this.serverConnected = Boolean(body.serverConnected);
+                this.serverName = body.serverName || '';
+                this.app.ui.setRole(this.role, this.adminAuthRequired);
+                this.app.ui.setServerStatus(this.serverConnected, this.serverName);
+                this.app.ui.closeAuthModal();
+                if(Array.isArray(body.worlds)){
+                    this.app.chunkManager.setWorlds(body.worlds);
+                    this.app.ui.setWorlds(body.worlds, body.activeWorld || body.worlds[0] || 'world');
+                }
+                if(body.activeWorld){
+                    this.app.chunkManager.setActiveWorld(body.activeWorld);
+                    this.app.renderer.setActiveWorld(body.activeWorld);
+                }
                 break;
-
+            case 'auth.elevate':
+                if(body?.status){
+                    this.role = body.role || 'admin';
+                    this.app.ui.setRole(this.role, this.adminAuthRequired);
+                    this.app.ui.closeAuthModal();
+                    this.app.ui.log('Admin console unlocked.', 'success', 'server');
+                }else{
+                    this.app.ui.showAuthError(body?.reason || 'Invalid admin token');
+                }
+                break;
+            case 'server.status':
+                this.serverConnected = Boolean(body?.connected);
+                this.serverName = body?.name || '';
+                if(!this.serverConnected){
+                    this.app.entityManager.clear();
+                    this.app.renderer.setFollowPlayer(null);
+                    this.app.ui.renderPlayers();
+                }
+                this.app.ui.setServerStatus(this.serverConnected, this.serverName);
+                this.app.ui.log(this.serverConnected ? `Minecraft server connected: ${this.serverName}` : 'Minecraft server disconnected.', this.serverConnected ? 'success' : 'error', 'server');
+                break;
+            case 'worlds':
+                if(Array.isArray(body?.worlds)){
+                    this.app.chunkManager.setWorlds(body.worlds);
+                    this.app.ui.setWorlds(body.worlds, this.app.chunkManager.getActiveWorld());
+                }
+                break;
+            case 'world.active':
+                if(body?.world){
+                    this.app.chunkManager.setActiveWorld(body.world);
+                    this.app.renderer.setActiveWorld(body.world);
+                    this.app.renderer.rebuildFromChunks(this.app.chunkManager.getAllChunks(body.world));
+                    this.app.ui.setActiveWorld(body.world);
+                }
+                break;
             case 'chunk':
-                // langsung oper ke ChunkManager
-                // renderer nanti otomatis ambil dari manager pas looping
-                this.app.chunkManager.addChunk(body.chunk);
-                // masukin ke queue renderer biar digambar di buffer frame berikutnya
-                this.app.renderer.queueChunk(body.chunk);
+                if(body?.chunk){
+                    const chunk = this.app.chunkManager.addChunk(body.chunk);
+                    this.app.ui.setWorlds(this.app.chunkManager.getWorlds(), this.app.chunkManager.getActiveWorld());
+                    if(chunk.world === this.app.chunkManager.getActiveWorld()) this.app.renderer.queueChunk(chunk);
+                }
                 break;
-
             case 'sector':
-                // handle bulk chunks
-                if (body.chunks) {
-                    this._handleBulkChunks(body.chunks);
-                }
-                if (body.entities) {
-                    body.entities.forEach(e => this._handleEntityUpdate(e));
-                }
+                if(body?.chunks) this._handleBulkChunks(body.chunks, body.world);
+                if(Array.isArray(body?.entities)) body.entities.forEach((e) => this._handleEntityUpdate(e));
                 break;
-
             case 'player.join':
-                this.app.entityManager.addPlayer(body.eid, body);
-                this.app.ui.log(`Player ${body.name} joined the game.`, 'success');
+                if(body?.eid !== undefined){
+                    this.app.entityManager.addPlayer(body.eid, body);
+                    this.app.ui.renderPlayers();
+                    this.app.ui.log(`Player ${body.name || 'Unknown'} joined the game.`, 'success', 'server');
+                }
                 break;
-
             case 'player.leave':
-                const leaverName = body.name || "Unknown";
-                this.app.entityManager.removePlayer(body.eid);
-                this.app.ui.log(`Player ${leaverName} left the game.`, 'error'); // log merah saat kluar
+                if(body?.eid !== undefined){
+                    const prev = this.app.entityManager.getPlayer(body.eid);
+                    const leaverName = body.name || prev?.name || 'Unknown';
+                    if(this.app.renderer.followPlayerEid === body.eid) this.app.ui.stopFollow();
+                    this.app.entityManager.removePlayer(body.eid);
+                    this.app.ui.renderPlayers();
+                    this.app.ui.log(`Player ${leaverName} left the game.`, 'error', 'server');
+                }
                 break;
-
             case 'player.face':
-                this.app.entityManager.updateFace(body.eid, body.pixelArray);
+                if(body?.eid !== undefined && body?.pixelArray){
+                    this.app.entityManager.updateFace(body.eid, body.pixelArray);
+                    this.app.ui.renderPlayers();
+                }
                 break;
-                
             case 'entity.position':
-                if (body.eid) {
-                    this.app.entityManager.updatePosition(body.eid, body.position);
+                if(body?.eid !== undefined && body?.position){
+                    this.app.entityManager.updatePosition(body.eid, body.position, body.world || null);
                 }
                 break;
-
             case 'viewport':
-                // server maksa set posisi kamera
-                this.app.renderer.viewport.moveTo(body.worldX, body.worldZ);
-                break;
-
-            case 'info':
-                // update stats UI, nanti disambung ke UIManager
-                // console.log("Stats:", body);
-                break;
-                
-            case 'message':
-                this.app.ui.log(body.message);
-                break;
-
-            case 'player.message':
-                let senderName = "Unknown";
-                if (this.app.entityManager) {
-                    const p = this.app.entityManager.getPlayer(body.eid);
-                    if (p) senderName = p.name;
+                if(body?.worldX !== undefined && body?.worldZ !== undefined){
+                    this.app.renderer.viewport.moveTo(body.worldX, body.worldZ);
                 }
-                this.app.ui.log(`<${senderName}> ${body.message}`);
                 break;
-
+            case 'info':
+                this.lastInfo = body || null;
+                if(body?.serverConnected !== undefined) this.app.ui.setServerStatus(Boolean(body.serverConnected), body.serverName || this.serverName);
+                if(Array.isArray(body?.worlds)){
+                    this.app.chunkManager.setWorlds(body.worlds);
+                    this.app.ui.setWorlds(body.worlds, this.app.chunkManager.getActiveWorld());
+                }
+                this.app.ui.updateServerInfo(body);
+                break;
+            case 'log':
+                if(body?.message !== undefined) this.app.ui.log(String(body.message), body.level || 'info', 'server');
+                break;
+            case 'message':
+                if(body?.message !== undefined) this.app.ui.log(String(body.message), body.level || 'info', 'server');
+                break;
+            case 'player.message':
+                if(body?.message !== undefined){
+                    const p = this.app.entityManager.getPlayer(body.eid);
+                    const sender = p?.name || body.name || 'Unknown';
+                    this.app.ui.log(`<${sender}> ${body.message}`, 'chat', 'chat');
+                }
+                break;
+            case 'log.history':
+                if(Array.isArray(body?.entries)){
+                    for(const entry of body.entries){
+                        if(entry.type === 'player.message') this.app.ui.log(`<${entry.name || 'Unknown'}> ${entry.message}`, 'chat', 'chat', entry.time);
+                        else this.app.ui.log(String(entry.message || ''), entry.level || 'info', 'server', entry.time);
+                    }
+                }
+                break;
             default:
-                console.debug("Unhandled packet:", type);
+                console.debug('[Network] Unhandled packet:', type);
                 break;
         }
     }
 
-    _handleBulkChunks(data) {
+    _handleBulkChunks(data, fallbackWorld){
         let chunks = [];
-        // cek tipe data, String (Base64) atau Array (Raw JSON dari supervisor baru)
-        if (typeof data === 'string') {
-            try {
-                const decoded = atob(data);
-                chunks = JSON.parse(decoded);
-            } catch (e) {
-                console.error("[Network] Failed to parse Base64 sector:", e);
+        if(typeof data === 'string'){
+            try{
+                chunks = JSON.parse(atob(data));
+            }catch(e){
+                console.error('[Network] Failed to parse Base64 sector:', e);
                 return;
             }
-        } else if (Array.isArray(data)) {
-            // langsung pake
+        }else if(Array.isArray(data)){
             chunks = data;
-        } else {
-            console.warn("[Network] Unknown sector data format:", typeof data);
+        }else{
             return;
         }
-        // proses masukin ke manager & renderer
-        let count = 0;
-        chunks.forEach(chunk => {
-            try {
-                this.app.chunkManager.addChunk(chunk);
-                this.app.renderer.queueChunk(chunk);
-                count++;
-            } catch (err) {
-                // silent fail per chunk biar gak stop satu batch
-            }
-        });
-    }
-    
-    _handleEntityUpdate(entity) {
-        if (entity.type === 'player') {
-            this.app.entityManager.addPlayer(entity.eid, entity);
-        } else {
-            // handle mob lain kalo nnti perlu
+        const active = this.app.chunkManager.getActiveWorld();
+        for(let i = 0; i < chunks.length; i++){
+            try{
+                const raw = chunks[i];
+                if(fallbackWorld && !raw.world) raw.world = fallbackWorld;
+                const chunk = this.app.chunkManager.addChunk(raw);
+                if(chunk.world === active) this.app.renderer.queueChunk(chunk);
+            }catch(_){}
         }
+        this.app.ui.setWorlds(this.app.chunkManager.getWorlds(), active);
+    }
+
+    _handleEntityUpdate(entity){
+        if(!entity || entity.eid === undefined) return;
+        if(entity.type === 'player') this.app.entityManager.addPlayer(entity.eid, entity);
+        else this.app.entityManager.addEntity(entity.eid, entity);
     }
 }

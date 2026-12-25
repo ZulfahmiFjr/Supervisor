@@ -9,6 +9,7 @@ export default defineConfig({
     host: true,
     proxy: {
       "/config.json": `http://127.0.0.1:${WEB_PORT}`,
+      "/health": `http://127.0.0.1:${WEB_PORT}`,
     },
   },
   resolve: {

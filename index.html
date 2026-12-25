@@ -7,101 +7,164 @@
         <link rel="shortcut icon" href="/favicon.ico" type="image/x-icon" />
         <link rel="icon" href="/favicon.ico" type="image/x-icon" />
         <title>Supervisor Dashboard</title>
-        <style>
-            ::-webkit-scrollbar { width: 8px; }
-            ::-webkit-scrollbar-track { background: #1e293b; }
-            ::-webkit-scrollbar-thumb { background: #4f46e5; border-radius: 10px; }
-            html, body { height: auto; margin: 0; min-height: 100%; }
-            body { 
-                background-color: #0f172a; 
-                color: #cbd5e1; 
-                font-family: "Segoe UI", system-ui, -apple-system, sans-serif; 
-                padding: 0.5rem; 
-            }
-            #interface-overlay { display: none !important; }
-        </style>
     </head>
-
-    <body class="min-h-screen m-0"> 
-        <div id="interface-overlay">
-            <input id="connection-input" value="auto" />
-            <span id="connection-light"></span>
-            <span id="stats-viewers-count"></span>
-            <span id="stats-fps-value"></span>
-            <span id="stats-players-value"></span>
-            <span id="stats-entities-value"></span>
-            <span id="stats-chunks-value"></span>
-            <span id="stats-buffers-value"></span>
-            <span id="stats-buffers-rendered-value"></span>
-            <div id="console-messages"></div>
-            <input type="checkbox" id="render-buffer-outlines" />
-            <input type="checkbox" id="render-axis-lines" />
-            <input type="checkbox" id="render-player-markers" />
-            <input type="checkbox" id="render-chunk-grid" />
-            <input type="checkbox" id="render-mouse-tooltip" />
-            <input type="checkbox" id="render-crosshair" />
-            <input type="number" id="x-offset-input" />
-            <input type="number" id="z-offset-input" />
-            <input type="number" id="scale-input" />
-        </div>
-
-        <button id="mobile-menu-btn" class="fixed top-4 right-4 z-50 bg-indigo-600 hover:bg-indigo-700 text-white p-2 rounded md:hidden">
-            &#9776;
-        </button>
-
-        <div id="mobile-dashboard" class="fixed inset-0 bg-gray-900/95 backdrop-blur-sm text-white text-xl p-4 z-40 flex-col space-y-4 md:hidden hidden overflow-y-auto">
-            <div class="grid grid-cols-1 gap-2 mt-12"> 
-                <button class="bg-indigo-600 hover:bg-indigo-700 py-2 rounded">Players</button>
-                <button class="bg-indigo-600 hover:bg-indigo-700 py-2 rounded">Statistics</button>
-                <button class="bg-indigo-600 hover:bg-indigo-700 py-2 rounded">Settings</button>
-            </div>
-            
-            <div class="flex-1 flex items-center justify-center text-center border-t border-white/20 pt-4">
-                DASHBOARD VIEWER (Mobile)
+    <body class="h-screen w-screen overflow-hidden bg-slate-950 text-slate-200 select-none">
+        <div id="mobile-backdrop" class="fixed inset-0 bg-slate-950/70 backdrop-blur-sm z-30 hidden md:hidden"></div>
+        <div id="auth-modal" class="fixed inset-0 bg-slate-950/75 backdrop-blur-sm z-50 hidden items-center justify-center p-4">
+            <div class="dashboard-panel w-full max-w-sm p-4 space-y-3">
+                <div class="flex items-center justify-between">
+                    <h2 id="auth-modal-title" class="text-sm font-semibold text-white">Authentication Token</h2>
+                    <button id="auth-modal-close" class="text-slate-400 hover:text-white text-sm px-2 py-0.5 rounded">✕</button>
+                </div>
+                <p id="auth-modal-desc" class="text-xs text-slate-400">Masukkan token akses untuk membuka mode Admin atau masuk ke Supervisor.</p>
+                <input id="auth-token-input" type="password" placeholder="Enter access token..." class="w-full px-3 py-2 text-xs rounded-lg bg-slate-900 border border-slate-700 text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500" />
+                <div id="auth-modal-error" class="text-xs text-rose-400 hidden"></div>
+                <div class="flex justify-end gap-2">
+                    <button id="auth-token-clear" class="px-3 py-1.5 text-xs rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300">Clear Token</button>
+                    <button id="auth-token-submit" class="px-3 py-1.5 text-xs rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-medium">Unlock</button>
+                </div>
             </div>
         </div>
 
-        <div class="flex flex-col md:flex-row gap-2">
-            <div class="flex flex-col flex-1 gap-2">
-                <div id="canvas-container" class="dashboard-panel flex min-h-[200px]"></div>
-                
-                <div id="console-box" class="dashboard-panel flex flex-col h-40 shrink-0 mb-14 md:mb-0 overflow-hidden">
-                    <div id="log-output" class="rounded-t-md flex-1 bg-gray-800 p-2 overflow-y-auto text-white text-xs font-mono"></div>
-                    <div class="flex items-center bg-white px-1 py-0.5 rounded-b-md overflow-hidden">
-                        <input id="console-input" type="text" placeholder="Console Input..." class="flex-1 h-7 px-2 mt-0.5 mb-0.5 text-sm text-black text-center bg-white placeholder-gray-600 focus:outline-none rounded-md" />
-                        <button id="console-send" class="ml-1 px-3 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-md">Send</button>
-                        <button id="console-clear" class="ml-1 px-3 py-1 bg-red-600 hover:bg-red-700 text-white rounded-md">Clear</button>
+        <div class="h-full w-full flex flex-col md:flex-row gap-2 p-2">
+            <div class="flex flex-col flex-1 gap-2 min-w-0 min-h-0">
+                <div class="dashboard-panel flex-1 flex flex-col min-h-0 overflow-hidden">
+                    <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-slate-900/80 border-b border-slate-700/70">
+                        <div class="flex items-center gap-2 min-w-0">
+                            <span class="text-xs font-bold tracking-wider uppercase text-indigo-400">Supervisor</span>
+                            <span class="h-3.5 w-px bg-slate-700"></span>
+                            <div class="flex items-center gap-1.5 text-xs">
+                                <span id="ws-status-dot" class="w-2.5 h-2.5 rounded-full bg-rose-500"></span>
+                                <span id="ws-status-text" class="text-slate-300 font-medium">Offline</span>
+                            </div>
+                            <span id="server-status-badge" class="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-[11px] bg-slate-800 text-slate-400 border border-slate-700">Server: Waiting</span>
+                            <select id="world-select" title="Select World" class="px-2 py-1 text-xs rounded-md bg-slate-800 border border-slate-700 text-slate-100 focus:outline-none focus:border-indigo-500">
+                                <option value="world">world</option>
+                            </select>
+                        </div>
+                        <div class="flex items-center gap-1.5">
+                            <button id="btn-follow-stop" class="hidden px-2 py-1 text-[11px] rounded-md bg-sky-600/30 hover:bg-sky-600/50 text-sky-300 border border-sky-500/40">Tracking</button>
+                            <button id="btn-zoom-out" title="Zoom Out" class="px-2 py-1 text-xs rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">−</button>
+                            <button id="btn-zoom-in" title="Zoom In" class="px-2 py-1 text-xs rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">+</button>
+                            <button id="btn-reset-view" title="Center (0,0)" class="px-2 py-1 text-xs rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">0,0</button>
+                            <button id="btn-auth-role" title="Access Role" class="px-2 py-1 text-xs rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">Viewer</button>
+                            <button id="mobile-menu-btn" class="md:hidden px-2.5 py-1 text-xs rounded-md bg-indigo-600 hover:bg-indigo-500 text-white font-semibold">&#9776;</button>
+                        </div>
+                    </div>
+                    <div id="canvas-container" class="flex-1 relative min-h-0 overflow-hidden"></div>
+                </div>
+
+                <div id="console-box" class="dashboard-panel flex flex-col h-44 md:h-48 shrink-0 overflow-hidden">
+                    <div class="flex items-center justify-between gap-2 px-3 py-1.5 bg-slate-900/80 border-b border-slate-700/70">
+                        <div class="flex items-center gap-1.5">
+                            <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Console</span>
+                            <button data-log-filter="all" class="log-filter-btn active px-2 py-0.5 text-[11px] rounded bg-indigo-600 text-white">All</button>
+                            <button data-log-filter="server" class="log-filter-btn px-2 py-0.5 text-[11px] rounded bg-slate-800 text-slate-300 hover:bg-slate-700">Server</button>
+                            <button data-log-filter="chat" class="log-filter-btn px-2 py-0.5 text-[11px] rounded bg-slate-800 text-slate-300 hover:bg-slate-700">Chat</button>
+                            <button data-log-filter="cmd" class="log-filter-btn px-2 py-0.5 text-[11px] rounded bg-slate-800 text-slate-300 hover:bg-slate-700">Cmd</button>
+                        </div>
+                        <button id="console-clear" class="px-2 py-0.5 text-[11px] rounded bg-rose-600/80 hover:bg-rose-600 text-white">Clear</button>
+                    </div>
+                    <div id="log-output" class="flex-1 bg-slate-950/70 px-3 py-2 overflow-y-auto text-xs font-mono select-text space-y-1"></div>
+                    <div class="flex items-center gap-1.5 px-2 py-1.5 bg-slate-900 border-t border-slate-700/70">
+                        <span class="text-xs font-mono text-indigo-400 pl-1">&gt;</span>
+                        <input id="console-input" type="text" placeholder="Ketik command server (gunakan panah ↑/↓ untuk riwayat)..." class="flex-1 h-7 px-2 text-xs font-mono rounded bg-slate-950 border border-slate-700 text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500" />
+                        <button id="console-send" class="px-3 py-1 text-xs font-medium bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded">Send</button>
                     </div>
                 </div>
             </div>
 
-            <div class="dashboard-panel hidden md:flex w-1/4 p-4 text-white text-xl font-semibold flex-col items-center">
-                <div class="grid grid-cols-3 gap-2 mb-4 w-full">
-                    <button class="bg-indigo-600 hover:bg-indigo-700 text-sm py-1 rounded shadow w-full">Players</button>
-                    <button class="bg-indigo-600 hover:bg-indigo-700 text-sm py-1 rounded shadow w-full">Statistics</button>
-                    <button class="bg-indigo-600 hover:bg-indigo-700 text-sm py-1 rounded shadow w-full">Settings</button>
+            <aside id="sidebar-panel" class="dashboard-panel fixed inset-y-2 right-2 left-10 z-40 hidden flex-col overflow-hidden md:static md:flex md:w-80 lg:w-96 md:shrink-0">
+                <div class="flex items-center justify-between gap-2 px-3 py-2 bg-slate-900/80 border-b border-slate-700/70">
+                    <div class="grid grid-cols-3 gap-1.5 flex-1">
+                        <button data-tab="players" class="tab-btn px-2 py-1.5 text-xs font-medium rounded-md bg-indigo-600 text-white transition">Players <span id="tab-players-badge" class="ml-0.5 px-1.5 py-0.5 rounded-full bg-indigo-900/80 text-[10px]">0</span></button>
+                        <button data-tab="stats" class="tab-btn px-2 py-1.5 text-xs font-medium rounded-md bg-slate-800 text-slate-300 hover:bg-slate-700 transition">Statistics</button>
+                        <button data-tab="settings" class="tab-btn px-2 py-1.5 text-xs font-medium rounded-md bg-slate-800 text-slate-300 hover:bg-slate-700 transition">Settings</button>
+                    </div>
+                    <button id="mobile-close-btn" class="md:hidden px-2 py-1 text-xs rounded bg-slate-800 hover:bg-slate-700 text-slate-300">✕</button>
                 </div>
-                <div class="flex-1 flex items-center justify-center border-t border-white/20 w-full pt-4 text-center">
-                    DASHBOARD VIEWER
+
+                <div class="flex-1 overflow-y-auto p-3 space-y-3">
+                    <section id="tab-panel-players" class="tab-panel space-y-2.5">
+                        <input id="player-search" type="text" placeholder="Cari pemain..." class="w-full px-2.5 py-1.5 text-xs rounded-md bg-slate-900 border border-slate-700 text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500" />
+                        <div id="players-list" class="space-y-2"></div>
+                        <div id="players-empty" class="text-center text-xs text-slate-500 py-8 border border-dashed border-slate-700/70 rounded-lg">Belum ada pemain online.</div>
+                    </section>
+
+                    <section id="tab-panel-stats" class="tab-panel hidden space-y-3">
+                        <div class="grid grid-cols-2 gap-2">
+                            <div class="stat-card"><span class="stat-label">Server TPS</span><strong id="stats-tps-value" class="stat-val text-emerald-400">--</strong></div>
+                            <div class="stat-card"><span class="stat-label">Memory</span><strong id="stats-memory-value" class="stat-val text-sky-400">--</strong></div>
+                            <div class="stat-card"><span class="stat-label">Players</span><strong id="stats-players-value" class="stat-val">0</strong></div>
+                            <div class="stat-card"><span class="stat-label">Viewers</span><strong id="stats-viewers-value" class="stat-val">0</strong></div>
+                            <div class="stat-card"><span class="stat-label">World Chunks</span><strong id="stats-chunks-value" class="stat-val">0</strong></div>
+                            <div class="stat-card"><span class="stat-label">Total Cached</span><strong id="stats-total-chunks-value" class="stat-val">0</strong></div>
+                            <div class="stat-card"><span class="stat-label">Buffers / Q</span><strong id="stats-buffers-value" class="stat-val">0 / 0</strong></div>
+                            <div class="stat-card"><span class="stat-label">Client FPS</span><strong id="stats-fps-value" class="stat-val">0</strong></div>
+                        </div>
+                        <div class="p-2.5 rounded-lg bg-slate-900/80 border border-slate-700/70 space-y-2">
+                            <div class="flex items-center justify-between text-[11px] text-slate-400">
+                                <span>TPS Trend (60 samples)</span>
+                                <span id="stats-tps-range" class="font-mono text-slate-300">0 - 20</span>
+                            </div>
+                            <svg id="tps-sparkline" viewBox="0 0 260 64" class="w-full h-16 overflow-visible">
+                                <line x1="0" y1="16" x2="260" y2="16" stroke="#334155" stroke-dasharray="3 3" stroke-width="1" />
+                                <line x1="0" y1="48" x2="260" y2="48" stroke="#334155" stroke-dasharray="3 3" stroke-width="1" />
+                                <polyline id="tps-sparkline-path" fill="none" stroke="#34d399" stroke-width="2" points="" />
+                            </svg>
+                        </div>
+                        <div class="p-2.5 rounded-lg bg-slate-900/80 border border-slate-700/70 space-y-1.5 text-xs">
+                            <div class="flex justify-between"><span class="text-slate-400">Server Bridge</span><span id="stats-server-name" class="text-slate-200 font-medium">Disconnected</span></div>
+                            <div class="flex justify-between"><span class="text-slate-400">Active World</span><span id="stats-active-world" class="text-slate-200 font-mono">world</span></div>
+                            <div class="flex justify-between"><span class="text-slate-400">Entities Tracked</span><span id="stats-entities-value" class="text-slate-200 font-mono">0</span></div>
+                            <div class="flex justify-between"><span class="text-slate-400">Access Role</span><span id="stats-role-value" class="text-indigo-300 font-mono uppercase">viewer</span></div>
+                        </div>
+                    </section>
+
+                    <section id="tab-panel-settings" class="tab-panel hidden space-y-3 text-xs">
+                        <div class="p-2.5 rounded-lg bg-slate-900/80 border border-slate-700/70 space-y-2">
+                            <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Map Overlays</div>
+                            <label class="toggle-row"><span>Chunk Grid</span><input type="checkbox" id="render-chunk-grid" /></label>
+                            <label class="toggle-row"><span>Buffer Outlines</span><input type="checkbox" id="render-buffer-outlines" /></label>
+                            <label class="toggle-row"><span>Axis Lines (X / Z)</span><input type="checkbox" id="render-axis-lines" /></label>
+                            <label class="toggle-row"><span>Player Markers</span><input type="checkbox" id="render-player-markers" /></label>
+                            <label class="toggle-row"><span>Hover Coords &amp; Block</span><input type="checkbox" id="render-mouse-tooltip" /></label>
+                            <label class="toggle-row"><span>Center Crosshair</span><input type="checkbox" id="render-crosshair" /></label>
+                        </div>
+
+                        <div class="p-2.5 rounded-lg bg-slate-900/80 border border-slate-700/70 space-y-2">
+                            <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Terrain Shading</div>
+                            <label class="toggle-row"><span>Hillshade Relief</span><input type="checkbox" id="render-hillshade" /></label>
+                            <label class="toggle-row"><span>Elevation Contours</span><input type="checkbox" id="render-contours" /></label>
+                            <label class="toggle-row"><span>Water Depth Tint</span><input type="checkbox" id="render-water-depth" /></label>
+                        </div>
+
+                        <div class="p-2.5 rounded-lg bg-slate-900/80 border border-slate-700/70 space-y-2">
+                            <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Camera Jump</div>
+                            <div class="grid grid-cols-3 gap-1.5">
+                                <div><span class="block text-[10px] text-slate-400 mb-0.5">World X</span><input id="x-offset-input" type="number" value="0" class="w-full px-2 py-1 rounded bg-slate-950 border border-slate-700 text-slate-100 font-mono" /></div>
+                                <div><span class="block text-[10px] text-slate-400 mb-0.5">World Z</span><input id="z-offset-input" type="number" value="0" class="w-full px-2 py-1 rounded bg-slate-950 border border-slate-700 text-slate-100 font-mono" /></div>
+                                <div><span class="block text-[10px] text-slate-400 mb-0.5">Scale</span><input id="scale-input" type="number" step="0.25" min="0.25" max="8" value="2.5" class="w-full px-2 py-1 rounded bg-slate-950 border border-slate-700 text-slate-100 font-mono" /></div>
+                            </div>
+                            <div class="flex gap-1.5">
+                                <button id="btn-jump-coords" class="flex-1 py-1.5 rounded bg-indigo-600 hover:bg-indigo-500 text-white font-medium">Jump</button>
+                                <button id="btn-settings-reset" class="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300">Reset</button>
+                            </div>
+                        </div>
+
+                        <div class="p-2.5 rounded-lg bg-slate-900/80 border border-slate-700/70 space-y-2">
+                            <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Connection</div>
+                            <input id="connection-input" type="text" value="auto" placeholder="auto or ws://host:27095" class="w-full px-2 py-1.5 rounded bg-slate-950 border border-slate-700 text-slate-100 font-mono" />
+                            <div class="flex gap-1.5">
+                                <button id="btn-reconnect" class="flex-1 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">Reconnect</button>
+                                <button id="btn-open-auth" class="px-3 py-1.5 rounded bg-indigo-600/80 hover:bg-indigo-600 text-white">Token</button>
+                            </div>
+                        </div>
+                    </section>
                 </div>
-            </div> </div>
+            </aside>
+        </div>
 
         <script type="module" src="/src/main.js"></script>
-
-        <script>
-            function adjustCanvasHeight() {
-                const canvasContainer = document.getElementById("canvas-container");
-                const consoleBox = document.getElementById("console-box");
-                if (canvasContainer && consoleBox) {
-                    const totalHeight = window.innerHeight; 
-                    const consoleHeight = consoleBox.offsetHeight + 8; 
-                    const paddingBottom = 15; 
-                    const newHeight = totalHeight - consoleHeight - paddingBottom;
-                    canvasContainer.style.height = `${newHeight}px`;
-                }
-            }
-            window.addEventListener("load", adjustCanvasHeight);
-            window.addEventListener("resize", adjustCanvasHeight);
-        </script>
     </body>
 </html>

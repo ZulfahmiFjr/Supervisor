@@ -4,13 +4,11 @@ import { Renderer } from './graphics/Renderer.js';
 import { BlockPainter } from './graphics/BlockPainter.js';
 import { ChunkManager } from './managers/ChunkManager.js';
 import { AssetManager } from './managers/AssetManager.js';
-import { Viewport } from './graphics/Viewport.js';
 import { Network } from './core/Network.js';
 import { UIManager } from './ui/UIManager.js';
 import { EntityManager } from './managers/EntityManager.js';
-import { MathUtils } from "./utils/MathUtils.js";
+import { MathUtils } from './utils/MathUtils.js';
 
-// state global buat modular tapi accessible
 const app = {
     renderer: null,
     chunkManager: null,
@@ -20,100 +18,84 @@ const app = {
     ui: null,
     isRunning: false,
     lastTime: 0,
+    lastStatsTime: 0,
     fps: 0,
-    // input state
-    isDragging: false,
-    dragStart: { x: 0, y: 0 },
 };
 
-// initialization
-async function init() {
-    console.log("[Atlas] Starting Supervisor Dashboard...");
-    // setup DOM elements
+async function init(){
+    console.log('[Supervisor] Starting Dashboard...');
     const container = document.getElementById('canvas-container');
-    if (!container) throw new Error("Canvas container not found!");
-    // buat canvas element secara dynamic biar bersih
+    if(!container) throw new Error('Canvas container not found!');
     const canvas = document.createElement('canvas');
     canvas.id = 'map-canvas';
-    // style biar pas sama container
-    canvas.style.display = 'block';
-    canvas.style.width = '100%';
-    canvas.style.height = '100%';
     container.appendChild(canvas);
-    // initialize managers
     app.chunkManager = new ChunkManager();
     app.entityManager = new EntityManager();
     app.assetManager = new AssetManager();
     const blockPainter = new BlockPainter();
     app.renderer = new Renderer(canvas, blockPainter, app.assetManager);
-    // setup UI & Network
     app.ui = new UIManager(app);
-    app.ui.setup(); // bind events
+    app.ui.setup();
     app.network = new Network(app);
-    // start connection
-    app.network.connect(); // auto connect ke localhost/LAN
-    // load assets, tunggu selesai baru lanjut
+    setupInputs(canvas);
+    setupResize(container);
     await Promise.all([
         app.assetManager.loadImage('map_icons', '/assets/map_icons.png'),
         app.assetManager.loadFont('Minecraft', '/assets/minecraft_font.otf')
     ]);
-    // setup event listeners, input & resize
-    setupInputs(canvas);
-    setupResize(container);
-    // start loop
+    app.network.connect();
     app.isRunning = true;
+    app.lastTime = performance.now();
     requestAnimationFrame(gameLoop);
-
-    // TODO: Init Network Connection disini nanti
-    // Network.connect();
-    
-    console.log("[Atlas] Ready to serve.");
+    console.log('[Supervisor] Ready.');
 }
 
-// game loop
-function gameLoop(timestamp) {
-    if (!app.isRunning) return;
-    // hitung FPS manual
-    const deltaTime = timestamp - app.lastTime;
+function gameLoop(timestamp){
+    if(!app.isRunning) return;
+    const delta = Math.max(1, timestamp - app.lastTime);
     app.lastTime = timestamp;
-    app.fps = Math.round(1000 / deltaTime);
-    // ambil data player asli dari EntityManager
-    const players = app.entityManager ? app.entityManager.getAllPlayers() : [];
-    // pass data chunks & players ke renderer
+    app.fps = Math.round(1000 / delta);
+    const activeWorld = app.chunkManager.getActiveWorld();
+    const players = app.entityManager.getPlayersByWorld(activeWorld);
     app.renderer.render(app.fps, players);
-    // render queue chunk, biar chunk yg baru masuk diproses
-    // logic ambil chunk dari ChunkManager yg belum dirender, nnti diimplementasi di Network logic
+    if(timestamp - app.lastStatsTime >= 250){
+        app.lastStatsTime = timestamp;
+        app.ui.updateStats(app.fps);
+    }
     requestAnimationFrame(gameLoop);
 }
 
-// input handling pengganti UI.mouseDragged p5.js
-function setupInputs(canvas) {
+function updateHoverFromEvent(canvas, e){
+    const rect = canvas.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+    const worldPos = app.renderer.viewport.canvasToWorld(sx, sy);
+    const cell = app.chunkManager.getCellAt(worldPos.x, worldPos.z);
+    const block = cell ? app.renderer.blockPainter.getBlockName(cell.id) : null;
+    app.renderer.setHover(sx, sy, { x: worldPos.x, z: worldPos.z, y: cell ? cell.y : null, chunkX: Math.floor(worldPos.x / 16), chunkZ: Math.floor(worldPos.z / 16), block });
+}
+
+function setupInputs(canvas){
     const viewport = app.renderer.viewport;
-    canvas.style.touchAction = "none";
-     // simpen pointer aktif (touch bisa lebih dari 1)
+    canvas.style.touchAction = 'none';
     const pointers = new Map();
     let isPanning = false;
     let lastPan = { x: 0, y: 0 };
-    // pinch state
     let isPinching = false;
     let pinchStartDist = 0;
     let pinchStartScale = 1;
-
-    function getTwoPointers() {
+    function getTwoPointers(){
         const arr = Array.from(pointers.values());
         return [arr[0], arr[1]];
     }
-
-    canvas.addEventListener("pointerdown", (e) => {
+    canvas.addEventListener('pointerdown', (e) => {
         canvas.setPointerCapture(e.pointerId);
         pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-        if (pointers.size === 1) {
+        if(pointers.size === 1){
             isPanning = true;
             isPinching = false;
-            const p = pointers.get(e.pointerId);
-            lastPan.x = p.x;
-            lastPan.y = p.y;
-        } else if (pointers.size === 2) {
+            lastPan = { x: e.clientX, y: e.clientY };
+        }else if(pointers.size === 2){
             isPinching = true;
             isPanning = false;
             const [a, b] = getTwoPointers();
@@ -122,117 +104,81 @@ function setupInputs(canvas) {
         }
         e.preventDefault();
     }, { passive: false });
-
-    canvas.addEventListener("pointermove", (e) => {
-        if (!pointers.has(e.pointerId)) return;
-        pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-        if (isPinching && pointers.size === 2) {
-            const [a, b] = getTwoPointers();
-            const d = MathUtils.dist(a.x, a.y, b.x, b.y);
-            if (pinchStartDist > 0) {
-                const factor = d / pinchStartDist;
-                const newScale = MathUtils.clamp(pinchStartScale * factor, 0.2, 6);
-                viewport.setScale(newScale);
+    canvas.addEventListener('pointermove', (e) => {
+        if(pointers.has(e.pointerId)){
+            pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+            if(isPinching && pointers.size === 2){
+                const [a, b] = getTwoPointers();
+                const d = MathUtils.dist(a.x, a.y, b.x, b.y);
+                if(pinchStartDist > 0){
+                    const rect = canvas.getBoundingClientRect();
+                    const midX = ((a.x + b.x) / 2) - rect.left;
+                    const midY = ((a.y + b.y) / 2) - rect.top;
+                    viewport.zoomAt(pinchStartScale * (d / pinchStartDist), midX, midY);
+                }
+            }else if(isPanning && pointers.size === 1){
+                const dx = e.clientX - lastPan.x;
+                const dy = e.clientY - lastPan.y;
+                if((Math.abs(dx) > 1 || Math.abs(dy) > 1) && app.renderer.followPlayerEid !== null) app.ui.stopFollow();
+                viewport.setOffsets(viewport.offsetX + dx, viewport.offsetY + dy);
+                lastPan = { x: e.clientX, y: e.clientY };
             }
-        } else if (isPanning && pointers.size === 1) {
-            const p = pointers.get(e.pointerId);
-            const dx = p.x - lastPan.x;
-            const dy = p.y - lastPan.y;
-            // apply langsung biar smooth di mobile
-            viewport.setOffsets(viewport.offsetX + dx, viewport.offsetY + dy);
-            lastPan.x = p.x;
-            lastPan.y = p.y;
+            e.preventDefault();
         }
-
-        e.preventDefault();
+        updateHoverFromEvent(canvas, e);
     }, { passive: false });
-
-    function endPointer(e) {
+    function endPointer(e){
         pointers.delete(e.pointerId);
-        if (pointers.size === 0) {
+        if(pointers.size === 0){
             isPanning = false;
             isPinching = false;
-        } else if (pointers.size === 1) {
-            // balik ke pan kalo tinggal 1 finger
+        }else if(pointers.size === 1){
             isPinching = false;
             isPanning = true;
             const only = Array.from(pointers.values())[0];
-            lastPan.x = only.x;
-            lastPan.y = only.y;
+            lastPan = { x: only.x, y: only.y };
         }
     }
-
-    canvas.addEventListener("pointerup", (e) => {
-        endPointer(e);
+    canvas.addEventListener('pointerup', (e) => { endPointer(e); e.preventDefault(); }, { passive: false });
+    canvas.addEventListener('pointercancel', (e) => { endPointer(e); e.preventDefault(); }, { passive: false });
+    canvas.addEventListener('pointerleave', () => app.renderer.setHover(null, null, null));
+    canvas.addEventListener('wheel', (e) => {
         e.preventDefault();
+        const rect = canvas.getBoundingClientRect();
+        const sx = e.clientX - rect.left;
+        const sy = e.clientY - rect.top;
+        const factor = e.deltaY > 0 ? 0.85 : 1.18;
+        viewport.zoomAt(viewport.scale * factor, sx, sy);
+        updateHoverFromEvent(canvas, e);
     }, { passive: false });
-
-    canvas.addEventListener("pointercancel", (e) => {
-        endPointer(e);
-        e.preventDefault();
-    }, { passive: false });
-
-    // zoom wheel
-    canvas.addEventListener("wheel", (e) => {
-        e.preventDefault();
-        const zoomSpeed = 0.1;
-        const direction = e.deltaY > 0 ? -1 : 1;
-        const newScale = MathUtils.clamp(viewport.scale + direction * zoomSpeed, 0.2, 6);
-        viewport.setScale(newScale);
-    }, { passive: false });    
 }
 
-// resize handling
-function setupResize(container) {
+function setupResize(container){
+    let initialized = false;
     const resizeObserver = new ResizeObserver((entries) => {
-        for (let entry of entries) {
-            // const { width, height } = entry.contentRect;
-            // biar canvas gak setengah pixel
+        for(const entry of entries){
             const w = Math.floor(entry.contentRect.width);
             const h = Math.floor(entry.contentRect.height);
+            if(w <= 0 || h <= 0) continue;
             const viewport = app.renderer.viewport;
-            const center = viewport.canvasToWorld(viewport.width / 2, viewport.height / 2);
-            // update ukuran canvas & viewport renderer
-            app.renderer.resize(w, h);
-            // balikin lagi supaya center world tetep di tengah layar
-            viewport.moveTo(center.x, center.z);
+            if(!initialized){
+                app.renderer.resize(w, h);
+                viewport.reset();
+                initialized = true;
+            }else{
+                const center = viewport.canvasToWorld(viewport.width / 2, viewport.height / 2);
+                app.renderer.resize(w, h);
+                viewport.moveTo(center.x, center.z);
+            }
         }
     });
     resizeObserver.observe(container);
-    // trigger initial resize
-    const initialWidth = container.clientWidth;
-    const initialHeight = container.clientHeight;
-    app.renderer.resize(initialWidth, initialHeight);
-    // paksa geser titik (0,0) ke tengah layar pas pertama kali dibuka
-    if (app.renderer.viewport) {
-        app.renderer.viewport.setOffsets(initialWidth / 2, initialHeight / 2);
+    if(container.clientWidth > 0 && container.clientHeight > 0){
+        app.renderer.resize(container.clientWidth, container.clientHeight);
+        app.renderer.viewport.reset();
+        initialized = true;
     }
 }
 
-// bootstrap
-window.addEventListener('DOMContentLoaded', () => {
-    // jalanin game loop dulu
-    init();
-    // logika menu mobile
-    const menuBtn = document.getElementById('mobile-menu-btn');
-    const dashboard = document.getElementById('mobile-dashboard');
-    let isMenuOpen = false; // status awal: nutup
-    if (menuBtn && dashboard) {
-        menuBtn.addEventListener('click', () => {
-            isMenuOpen = !isMenuOpen; // switch on/off
-            if (isMenuOpen) {
-                // pas buka: hapus hidden, paksa flex, ganti ikon X
-                dashboard.classList.remove('hidden');
-                dashboard.classList.add('flex');
-                menuBtn.innerHTML = '&#10005;'; 
-            } else {
-                // pas tutup: pasang hidden, buang flex, ganti ikon garis 3
-                dashboard.classList.add('hidden');
-                dashboard.classList.remove('flex');
-                menuBtn.innerHTML = '&#9776;'; 
-            }
-        });
-    }
-});
-// expose app buat debugging di console browser
+window.addEventListener('DOMContentLoaded', () => { init(); });
 window.Atlas = app;
