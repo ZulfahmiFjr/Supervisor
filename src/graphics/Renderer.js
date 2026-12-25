@@ -1,4 +1,4 @@
-import { Viewport } from './Viewport.js';
+import { Viewport, ISO_BASE_Y } from './Viewport.js';
 
 export const RenderSettings = {
     BLOCK_RESOLUTION: 1,
@@ -6,6 +6,7 @@ export const RenderSettings = {
     CHUNKS_IN_BUFFER: 16,
     CHUNK_RENDER_RATE: 32,
 };
+const ROT_LABELS = ['N', 'E', 'S', 'W'];
 
 export class Renderer{
 
@@ -46,6 +47,14 @@ export class Renderer{
         this.tileBaseUrl = baseUrl || '/tiles';
     }
 
+    setViewMode(mode, rotation = this.viewport.rotation){
+        const changed = this.viewport.setMode(mode, rotation);
+        if(this.tileEngine){
+            this.invalidateServerTileStyles();
+        }
+        return changed;
+    }
+
     setActiveWorld(worldName){
         const next = worldName || 'world';
         if(this.activeWorld !== next){
@@ -56,12 +65,18 @@ export class Renderer{
 
     setServerTileManifest(worldName, tiles){
         this.activeWorld = worldName || this.activeWorld;
-        this.serverTiles.clear();
-        if(!Array.isArray(tiles)) return;
-        for(let i = 0; i < tiles.length; i++){
-            const t = tiles[i];
-            if(t && Number.isFinite(t.tx) && Number.isFinite(t.tz)) this.markServerTileDirty(t.tx, t.tz, t.rev || 1);
+        const keep = new Map();
+        if(Array.isArray(tiles)){
+            for(let i = 0; i < tiles.length; i++){
+                const t = tiles[i];
+                if(!t || !Number.isFinite(t.tx) || !Number.isFinite(t.tz)) continue;
+                const key = `${t.tx}:${t.tz}`;
+                const prev = this.serverTiles.get(key);
+                const rev = Number.isFinite(t.rev) ? t.rev : ((prev?.rev || 0) + 1);
+                keep.set(key, { x: t.tx, y: t.tz, rev, img: prev?.img || null, loading: false, loadedRev: prev?.loadedRev || 0, styleKey: prev?.styleKey || '' });
+            }
         }
+        this.serverTiles = keep;
     }
 
     markServerTileDirty(tx, tz, rev){
@@ -115,7 +130,7 @@ export class Renderer{
     render(fps, players){
         if(this.followPlayerEid !== null && Array.isArray(players)){
             const target = players.find((p) => p.eid === this.followPlayerEid);
-            if(target?.position) this.viewport.moveTo(target.position.x, target.position.z);
+            if(target?.position) this.viewport.moveTo(target.position.x, target.position.z, target.position.y ?? ISO_BASE_Y);
         }
         this.ctx.fillStyle = '#0f172a';
         this.ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
@@ -135,10 +150,12 @@ export class Renderer{
     }
 
     _getTileStyleKey(){
+        const m = this.viewport.mode;
+        const r = m === 'iso' ? (this.viewport.rotation & 3) : 0;
         const h = this.blockPainter.hillshadeEnabled ? 1 : 0;
         const c = this.blockPainter.contourEnabled ? 1 : 0;
         const w = this.blockPainter.waterDepthEnabled ? 1 : 0;
-        return `h=${h}&c=${c}&w=${w}`;
+        return `mode=${m}&rot=${r}&h=${h}&c=${c}&w=${w}`;
     }
 
     _loadServerTile(tile, styleKey){
@@ -161,7 +178,7 @@ export class Renderer{
     }
 
     _renderServerTiles(){
-        this.ctx.imageSmoothingEnabled = false;
+        this.ctx.imageSmoothingEnabled = this.viewport.mode === '25d' && this.viewport.scale < 2;
         const totalOffX = this.viewport.offsetX + this.viewport.tempOffsetX;
         const totalOffY = this.viewport.offsetY + this.viewport.tempOffsetY;
         const screenSize = this.BUFFER_PIXEL_SIZE * this.viewport.scale;
@@ -232,6 +249,10 @@ export class Renderer{
     _renderGrid(){
         const chunkSizeScreen = RenderSettings.CHUNK_SIZE * RenderSettings.BLOCK_RESOLUTION * this.viewport.scale;
         if(chunkSizeScreen < 8) return;
+        if(this.viewport.mode === 'iso'){
+            this._renderIsoGrid();
+            return;
+        }
         const rawX = (this.viewport.offsetX + this.viewport.tempOffsetX) % chunkSizeScreen;
         const rawY = (this.viewport.offsetY + this.viewport.tempOffsetY) % chunkSizeScreen;
         const offsetX = rawX < 0 ? rawX + chunkSizeScreen : rawX;
@@ -250,10 +271,56 @@ export class Renderer{
         this.ctx.stroke();
     }
 
+    _renderIsoGrid(){
+        const c1 = this.viewport.canvasToWorld(0, 0);
+        const c2 = this.viewport.canvasToWorld(this.canvas.width, 0);
+        const c3 = this.viewport.canvasToWorld(0, this.canvas.height);
+        const c4 = this.viewport.canvasToWorld(this.canvas.width, this.canvas.height);
+        const xMin = Math.floor(Math.min(c1.x, c2.x, c3.x, c4.x) / 16) * 16 - 16;
+        const xMax = Math.ceil(Math.max(c1.x, c2.x, c3.x, c4.x) / 16) * 16 + 16;
+        const zMin = Math.floor(Math.min(c1.z, c2.z, c3.z, c4.z) / 16) * 16 - 16;
+        const zMax = Math.ceil(Math.max(c1.z, c2.z, c3.z, c4.z) / 16) * 16 + 16;
+        if((xMax - xMin) / 16 > 96 || (zMax - zMin) / 16 > 96) return;
+        this.ctx.beginPath();
+        this.ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
+        this.ctx.lineWidth = 1;
+        for(let x = xMin; x <= xMax; x += 16){
+            const [sx1, sy1] = this.viewport.worldToCanvas(x, zMin);
+            const [sx2, sy2] = this.viewport.worldToCanvas(x, zMax);
+            this.ctx.moveTo(sx1, sy1);
+            this.ctx.lineTo(sx2, sy2);
+        }
+        for(let z = zMin; z <= zMax; z += 16){
+            const [sx1, sy1] = this.viewport.worldToCanvas(xMin, z);
+            const [sx2, sy2] = this.viewport.worldToCanvas(xMax, z);
+            this.ctx.moveTo(sx1, sy1);
+            this.ctx.lineTo(sx2, sy2);
+        }
+        this.ctx.stroke();
+    }
+
     _renderAxis(){
+        this.ctx.lineWidth = 1.5;
+        if(this.viewport.mode === 'iso'){
+            const span = 4096;
+            const [x1, y1] = this.viewport.worldToCanvas(-span, 0);
+            const [x2, y2] = this.viewport.worldToCanvas(span, 0);
+            this.ctx.beginPath();
+            this.ctx.strokeStyle = 'rgba(59, 130, 246, 0.65)';
+            this.ctx.moveTo(x1, y1);
+            this.ctx.lineTo(x2, y2);
+            this.ctx.stroke();
+            const [z1, zy1] = this.viewport.worldToCanvas(0, -span);
+            const [z2, zy2] = this.viewport.worldToCanvas(0, span);
+            this.ctx.beginPath();
+            this.ctx.strokeStyle = 'rgba(239, 68, 68, 0.65)';
+            this.ctx.moveTo(z1, zy1);
+            this.ctx.lineTo(z2, zy2);
+            this.ctx.stroke();
+            return;
+        }
         const cx = this.viewport.offsetX + this.viewport.tempOffsetX;
         const cy = this.viewport.offsetY + this.viewport.tempOffsetY;
-        this.ctx.lineWidth = 1.5;
         this.ctx.beginPath();
         this.ctx.strokeStyle = 'rgba(59, 130, 246, 0.65)';
         this.ctx.moveTo(0, cy);
@@ -269,14 +336,16 @@ export class Renderer{
     _renderPlayers(players){
         if(!Array.isArray(players) || players.length === 0) return;
         const icon = this.assets.get('map_icons');
+        const rotBias = this.viewport.mode === 'iso' ? (45 + ((this.viewport.rotation & 3) * 90)) : 0;
         for(let i = 0; i < players.length; i++){
             const player = players[i];
             if(!player?.position) continue;
-            const [px, py] = this.viewport.worldToCanvas(player.position.x, player.position.z);
+            const pyVal = Number.isFinite(player.position.y) ? player.position.y : ISO_BASE_Y;
+            const [px, py] = this.viewport.worldToCanvas(player.position.x, player.position.z, true, pyVal);
             if(!this.viewport.isVisible(px - 40, py - 40, 80, 80)) continue;
             const isFollowed = this.followPlayerEid === player.eid;
             if(player.position.yaw !== undefined){
-                const angle = (player.position.yaw - 180) * (Math.PI / 180);
+                const angle = (player.position.yaw - 180 + rotBias) * (Math.PI / 180);
                 this.ctx.save();
                 this.ctx.translate(px, py);
                 this.ctx.rotate(angle);
@@ -302,7 +371,7 @@ export class Renderer{
             }else if(icon){
                 this.ctx.save();
                 this.ctx.translate(px, py);
-                if(player.position.yaw !== undefined) this.ctx.rotate((player.position.yaw - 180) * (Math.PI / 180));
+                if(player.position.yaw !== undefined) this.ctx.rotate((player.position.yaw - 180 + rotBias) * (Math.PI / 180));
                 this.ctx.drawImage(icon, 0, 0, 16, 16, -12, -12, 24, 24);
                 this.ctx.restore();
             }else{
@@ -357,8 +426,8 @@ export class Renderer{
     _renderHUD(fps){
         const zoomPct = Math.round((this.viewport.scale / this.viewport.defaultScale) * 100);
         const queued = this.chunkRenderQueue.length;
-        const mode = this.tileEngine ? 'RS-TILE' : 'SVB1-2D';
-        const text = `${mode} | ${this.activeWorld} | ${fps} FPS | ${zoomPct}%${queued > 0 ? ` | Q:${queued}` : ''}`;
+        const modeTag = this.tileEngine ? (this.viewport.mode === 'iso' ? `ISO-3D ${ROT_LABELS[this.viewport.rotation & 3]}` : (this.viewport.mode === '25d' ? '2.5D' : '2D')) : 'SVB1-2D';
+        const text = `${modeTag} | ${this.activeWorld} | ${fps} FPS | ${zoomPct}%${queued > 0 ? ` | Q:${queued}` : ''}`;
         this.ctx.font = '12px ui-monospace, SFMono-Regular, Menlo, monospace';
         const w = this.ctx.measureText(text).width + 16;
         this.ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';

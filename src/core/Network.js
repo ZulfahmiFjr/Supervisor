@@ -19,6 +19,7 @@ export class Network{
         this.engine = 'node';
         this.tileEngine = false;
         this.worldChunkCount = 0;
+        this.isoRefreshTimer = null;
         this.adminAuthRequired = false;
         this.viewerAuthRequired = false;
         this.lastInfo = null;
@@ -70,6 +71,23 @@ export class Network{
         }
         this.app.ui.setActiveWorld(target);
         if(this.isConnected) this.send('world.select', { world: target });
+    }
+
+    async refreshTileManifest(worldName = null){
+        if(!this.tileEngine) return;
+        const world = worldName || this.app.chunkManager.getActiveWorld();
+        const mode = this.app.renderer.viewport.mode;
+        const rot = this.app.renderer.viewport.rotation & 3;
+        try{
+            const res = await fetch(`/api/tiles?world=${encodeURIComponent(world)}&mode=${encodeURIComponent(mode)}&rot=${rot}`, { cache: 'no-store' });
+            if(!res.ok) return;
+            const data = await res.json();
+            if(data?.world !== this.app.chunkManager.getActiveWorld()) return;
+            if(data?.mode !== this.app.renderer.viewport.mode) return;
+            if(mode === 'iso' && (data?.rot & 3) !== (this.app.renderer.viewport.rotation & 3)) return;
+            if(Number.isFinite(data?.totalChunks)) this.worldChunkCount = data.totalChunks;
+            this.app.renderer.setServerTileManifest(world, data.tiles || []);
+        }catch(_){}
     }
 
     sendConsoleCommand(cmdString){
@@ -281,7 +299,11 @@ export class Network{
                         this.app.renderer.setTileEngine(this.tileEngine, '/tiles');
                     }
                     if(this.tileEngine){
-                        this.app.renderer.setServerTileManifest(body.world, body.tiles || []);
+                        if(this.app.renderer.viewport.mode === 'iso'){
+                            this.refreshTileManifest(body.world);
+                        }else{
+                            this.app.renderer.setServerTileManifest(body.world, body.tiles || []);
+                        }
                     }else{
                         this.app.renderer.rebuildFromChunks(this.app.chunkManager.getAllChunks(body.world));
                     }
@@ -291,9 +313,14 @@ export class Network{
             case 'tile.dirty':
                 if(body?.world === this.app.chunkManager.getActiveWorld() && Array.isArray(body.tiles)){
                     if(Number.isFinite(body.totalChunks)) this.worldChunkCount = body.totalChunks;
-                    for(let i = 0; i < body.tiles.length; i++){
-                        const t = body.tiles[i];
-                        this.app.renderer.markServerTileDirty(t.tx, t.tz, t.rev);
+                    if(this.app.renderer.viewport.mode === 'iso'){
+                        clearTimeout(this.isoRefreshTimer);
+                        this.isoRefreshTimer = setTimeout(() => this.refreshTileManifest(body.world), 250);
+                    }else{
+                        for(let i = 0; i < body.tiles.length; i++){
+                            const t = body.tiles[i];
+                            this.app.renderer.markServerTileDirty(t.tx, t.tz, t.rev);
+                        }
                     }
                 }
                 break;

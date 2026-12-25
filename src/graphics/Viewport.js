@@ -1,5 +1,7 @@
 import { MathUtils } from '../utils/MathUtils.js';
 
+export const ISO_BASE_Y = 64;
+
 export class Viewport{
 
     constructor(width, height){
@@ -13,11 +15,46 @@ export class Viewport{
         this.offsetY = height / 2;
         this.tempOffsetX = 0;
         this.tempOffsetY = 0;
+        this.mode = '25d';
+        this.rotation = 0;
     }
 
     resize(w, h){
         this.width = Math.max(1, w);
         this.height = Math.max(1, h);
+    }
+
+    setMode(nextMode, nextRot = this.rotation){
+        const validMode = (nextMode === '2d' || nextMode === '25d' || nextMode === 'iso') ? nextMode : '25d';
+        const validRot = ((Number(nextRot) || 0) % 4 + 4) % 4;
+        if(validMode === this.mode && validRot === this.rotation) return false;
+        const center = this.canvasToWorld(this.width / 2, this.height / 2);
+        this.mode = validMode;
+        this.rotation = validRot;
+        this.moveTo(center.x, center.z);
+        return true;
+    }
+
+    rotWorldToUV(wx, wz){
+        const r = this.rotation & 3;
+        if(r === 1) return [wz, -wx];
+        if(r === 2) return [-wx, -wz];
+        if(r === 3) return [-wz, wx];
+        return [wx, wz];
+    }
+
+    rotUVToWorld(u, v){
+        const r = this.rotation & 3;
+        if(r === 1) return [-v, u];
+        if(r === 2) return [-u, -v];
+        if(r === 3) return [v, -u];
+        return [u, v];
+    }
+
+    worldToPlane(worldX, worldZ, y = ISO_BASE_Y){
+        if(this.mode !== 'iso') return [worldX, worldZ];
+        const [u, v] = this.rotWorldToUV(worldX, worldZ);
+        return [(u - v) * 2, (u + v) - ((y - ISO_BASE_Y) * 2)];
     }
 
     setScale(val){
@@ -33,11 +70,11 @@ export class Viewport{
         if(next === this.scale) return;
         const totalOffsetX = this.offsetX + this.tempOffsetX;
         const totalOffsetY = this.offsetY + this.tempOffsetY;
-        const worldX = (screenX - totalOffsetX) / this.scale;
-        const worldZ = (screenY - totalOffsetY) / this.scale;
+        const px = (screenX - totalOffsetX) / this.scale;
+        const py = (screenY - totalOffsetY) / this.scale;
         this.scale = next;
-        this.offsetX = screenX - (worldX * this.scale) - this.tempOffsetX;
-        this.offsetY = screenY - (worldZ * this.scale) - this.tempOffsetY;
+        this.offsetX = screenX - (px * this.scale) - this.tempOffsetX;
+        this.offsetY = screenY - (py * this.scale) - this.tempOffsetY;
     }
 
     setOffsets(x, y){
@@ -45,9 +82,9 @@ export class Viewport{
         if(y !== null && Number.isFinite(y)) this.offsetY = y;
     }
 
-    moveTo(worldX, worldZ){
+    moveTo(worldX, worldZ, y = ISO_BASE_Y){
         if(!Number.isFinite(worldX) || !Number.isFinite(worldZ)) return;
-        const [targetX, targetY] = this.worldToCanvas(worldX, worldZ, true);
+        const [targetX, targetY] = this.worldToCanvas(worldX, worldZ, true, y);
         this.offsetX -= targetX - (this.width / 2);
         this.offsetY -= targetY - (this.height / 2);
     }
@@ -60,20 +97,32 @@ export class Viewport{
         this.tempOffsetY = 0;
     }
 
-    canvasToWorld(canvasX, canvasY){
+    canvasToPlane(canvasX, canvasY){
         const totalOffsetX = this.offsetX + this.tempOffsetX;
         const totalOffsetY = this.offsetY + this.tempOffsetY;
-        return { x: Math.floor((canvasX - totalOffsetX) / this.scale), z: Math.floor((canvasY - totalOffsetY) / this.scale) };
+        return { px: (canvasX - totalOffsetX) / this.scale, py: (canvasY - totalOffsetY) / this.scale };
     }
 
-    worldToCanvas(worldX, worldZ, includeOffset = true){
-        let x = worldX * this.scale;
-        let y = worldZ * this.scale;
+    canvasToWorld(canvasX, canvasY, y = ISO_BASE_Y){
+        const { px, py } = this.canvasToPlane(canvasX, canvasY);
+        if(this.mode !== 'iso') return { x: Math.floor(px), z: Math.floor(py) };
+        const d = px / 2;
+        const s = py + ((y - ISO_BASE_Y) * 2);
+        const u = Math.floor((s + d) / 2);
+        const v = Math.floor((s - d) / 2);
+        const [wx, wz] = this.rotUVToWorld(u, v);
+        return { x: wx, z: wz };
+    }
+
+    worldToCanvas(worldX, worldZ, includeOffset = true, y = ISO_BASE_Y){
+        const [px, py] = this.worldToPlane(worldX, worldZ, y);
+        let x = px * this.scale;
+        let yOut = py * this.scale;
         if(includeOffset){
             x += this.offsetX + this.tempOffsetX;
-            y += this.offsetY + this.tempOffsetY;
+            yOut += this.offsetY + this.tempOffsetY;
         }
-        return [x, y];
+        return [x, yOut];
     }
 
     isVisible(x, y, w, h){
@@ -81,9 +130,13 @@ export class Viewport{
     }
 
     diagonal(){
-        const left = this.canvasToWorld(0, 0);
-        const right = this.canvasToWorld(this.width, this.height);
-        return [Math.abs(right.x - left.x), Math.abs(right.z - left.z)];
+        const c1 = this.canvasToWorld(0, 0);
+        const c2 = this.canvasToWorld(this.width, this.height);
+        const c3 = this.canvasToWorld(this.width, 0);
+        const c4 = this.canvasToWorld(0, this.height);
+        const xs = [c1.x, c2.x, c3.x, c4.x];
+        const zs = [c1.z, c2.z, c3.z, c4.z];
+        return [Math.max(...xs) - Math.min(...xs), Math.max(...zs) - Math.min(...zs)];
     }
 
     diagnol(){

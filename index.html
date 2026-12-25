@@ -43,6 +43,12 @@
                             </select>
                         </div>
                         <div class="flex items-center gap-1.5">
+                            <div id="view-mode-group" class="inline-flex items-center rounded-md bg-slate-950 p-0.5 border border-slate-700">
+                                <button data-view-mode="2d" class="view-mode-btn px-2 py-0.5 text-[11px] rounded text-slate-300 hover:text-white">2D</button>
+                                <button data-view-mode="25d" class="view-mode-btn px-2 py-0.5 text-[11px] rounded bg-indigo-600 text-white font-medium">2.5D</button>
+                                <button data-view-mode="iso" class="view-mode-btn px-2 py-0.5 text-[11px] rounded text-slate-300 hover:text-white">Iso 3D</button>
+                            </div>
+                            <button id="btn-rotate-iso" title="Rotate Iso Camera (R)" class="hidden px-2 py-1 text-[11px] font-mono rounded-md bg-indigo-600/25 hover:bg-indigo-600/40 text-indigo-200 border border-indigo-500/40">↻ N</button>
                             <button id="btn-follow-stop" class="hidden px-2 py-1 text-[11px] rounded-md bg-sky-600/30 hover:bg-sky-600/50 text-sky-300 border border-sky-500/40">Tracking</button>
                             <button id="btn-zoom-out" title="Zoom Out" class="px-2 py-1 text-xs rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">−</button>
                             <button id="btn-zoom-in" title="Zoom In" class="px-2 py-1 text-xs rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">+</button>

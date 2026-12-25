@@ -2,6 +2,9 @@ const MC_COLORS = { '0': '#64748b', '1': '#3b82f6', '2': '#22c55e', '3': '#06b6d
 const MAX_LOGS = 500;
 const MAX_HISTORY = 50;
 const MAX_TPS_SAMPLES = 60;
+const ROT_LABELS = ['N', 'E', 'S', 'W'];
+const VIEW_MODE_KEY = 'supervisor_view_mode';
+const VIEW_ROT_KEY = 'supervisor_view_rot';
 
 export class UIManager{
 
@@ -18,6 +21,7 @@ export class UIManager{
             wsText: document.getElementById('ws-status-text'),
             serverBadge: document.getElementById('server-status-badge'),
             worldSelect: document.getElementById('world-select'),
+            btnRotateIso: document.getElementById('btn-rotate-iso'),
             btnFollowStop: document.getElementById('btn-follow-stop'),
             btnZoomIn: document.getElementById('btn-zoom-in'),
             btnZoomOut: document.getElementById('btn-zoom-out'),
@@ -158,6 +162,53 @@ export class UIManager{
         });
         this.dom.btnFollowStop?.addEventListener('click', () => this.stopFollow());
         this.dom.btnAuthRole?.addEventListener('click', () => this.openAuthModal());
+        document.querySelectorAll('.view-mode-btn').forEach((btn) => {
+            btn.addEventListener('click', () => this.setViewMode(btn.dataset.viewMode));
+        });
+        this.dom.btnRotateIso?.addEventListener('click', () => this.rotateIso());
+        window.addEventListener('keydown', (e) => {
+            const tag = document.activeElement?.tagName;
+            if(tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+            if(e.key === '1') this.setViewMode('2d');
+            else if(e.key === '2') this.setViewMode('25d');
+            else if(e.key === '3') this.setViewMode('iso');
+            else if((e.key === 'r' || e.key === 'R') && this.app.renderer.viewport.mode === 'iso') this.rotateIso();
+        });
+        let savedMode = '25d';
+        let savedRot = 0;
+        try{
+            savedMode = localStorage.getItem(VIEW_MODE_KEY) || '25d';
+            savedRot = Number(localStorage.getItem(VIEW_ROT_KEY) || 0) || 0;
+        }catch(_){}
+        this.setViewMode(savedMode, savedRot, false);
+    }
+
+    setViewMode(mode, rot = this.app.renderer.viewport.rotation, notifyNetwork = true){
+        const valid = (mode === '2d' || mode === '25d' || mode === 'iso') ? mode : '25d';
+        if(this.app.network?.isConnected && !this.app.network.tileEngine && valid === 'iso'){
+            this.log('Mode Iso 3D memerlukan Rust Tile Engine (supervisor-server).', 'error', 'server');
+            return;
+        }
+        const validRot = ((Number(rot) || 0) % 4 + 4) % 4;
+        this.app.renderer.setViewMode(valid, validRot);
+        try{
+            localStorage.setItem(VIEW_MODE_KEY, valid);
+            localStorage.setItem(VIEW_ROT_KEY, String(validRot));
+        }catch(_){}
+        document.querySelectorAll('.view-mode-btn').forEach((btn) => {
+            const active = btn.dataset.viewMode === valid;
+            btn.className = active ? 'view-mode-btn px-2 py-0.5 text-[11px] rounded bg-indigo-600 text-white font-medium' : 'view-mode-btn px-2 py-0.5 text-[11px] rounded text-slate-300 hover:text-white';
+        });
+        if(this.dom.btnRotateIso){
+            this.dom.btnRotateIso.textContent = `↻ ${ROT_LABELS[validRot]}`;
+            this.dom.btnRotateIso.classList.toggle('hidden', valid !== 'iso');
+        }
+        if(notifyNetwork && this.app.network?.tileEngine) this.app.network.refreshTileManifest();
+    }
+
+    rotateIso(){
+        const nextRot = ((this.app.renderer.viewport.rotation & 3) + 1) & 3;
+        this.setViewMode('iso', nextRot, true);
     }
 
     _setupSettings(){
@@ -312,7 +363,7 @@ export class UIManager{
         if(!p) return;
         if(p.world && p.world !== this.app.chunkManager.getActiveWorld()) this.app.network.selectWorld(p.world);
         this.app.renderer.setFollowPlayer(eid);
-        if(p.position) this.app.renderer.viewport.moveTo(p.position.x, p.position.z);
+        if(p.position) this.app.renderer.viewport.moveTo(p.position.x, p.position.z, p.position.y ?? 64);
         if(this.dom.btnFollowStop){
             this.dom.btnFollowStop.textContent = `Tracking: ${p.name} ✕`;
             this.dom.btnFollowStop.classList.remove('hidden');
@@ -387,7 +438,7 @@ export class UIManager{
             btnCenter.textContent = 'Center';
             btnCenter.addEventListener('click', () => {
                 if(p.world && p.world !== this.app.chunkManager.getActiveWorld()) this.app.network.selectWorld(p.world);
-                this.app.renderer.viewport.moveTo(p.position.x, p.position.z);
+                this.app.renderer.viewport.moveTo(p.position.x, p.position.z, p.position.y ?? 64);
             });
             const btnFollow = document.createElement('button');
             btnFollow.className = isTracked ? 'flex-1 py-1 text-[11px] rounded bg-sky-600 hover:bg-sky-500 text-white font-medium' : 'flex-1 py-1 text-[11px] rounded bg-indigo-600/80 hover:bg-indigo-600 text-white';

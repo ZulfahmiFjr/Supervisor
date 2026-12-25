@@ -1,5 +1,5 @@
 use crate::protocol::{decode_disk_world_gz, encode_disk_world_gz, ChunkData};
-use crate::tile::{render_tile_png, TILE_CHUNKS};
+use crate::tile::{compute_iso_manifest, raycast_iso_block, render_tile_png, RenderMode, TILE_CHUNKS};
 use dashmap::DashMap;
 use serde_json::{json, Value};
 use std::collections::{HashSet, VecDeque};
@@ -41,13 +41,14 @@ pub struct ServerHandle{
 pub struct WorldState{
     pub chunks: DashMap<(i32, i32), ChunkData>,
     pub tile_revs: DashMap<(i32, i32), u64>,
+    pub world_rev: AtomicU64,
     pub dirty: AtomicBool,
 }
 
 impl WorldState{
 
     pub fn new() -> Self{
-        Self{ chunks: DashMap::new(), tile_revs: DashMap::new(), dirty: AtomicBool::new(false) }
+        Self{ chunks: DashMap::new(), tile_revs: DashMap::new(), world_rev: AtomicU64::new(1), dirty: AtomicBool::new(false) }
     }
 
     pub fn tile_manifest(&self) -> Vec<Value>{
@@ -97,7 +98,7 @@ pub struct AppState{
     pub next_conn_id: AtomicU64,
     pub worlds: DashMap<String, Arc<WorldState>>,
     pub palette: DashMap<u16, String>,
-    pub tile_cache: DashMap<(String, i32, i32, u64, u8), Vec<u8>>,
+    pub tile_cache: DashMap<(String, i32, i32, u64, u8, u8, u8), Vec<u8>>,
     pub players: DashMap<i64, Value>,
     pub viewers: DashMap<u64, ViewerHandle>,
     pub server_client: RwLock<Option<ServerHandle>>,
@@ -182,7 +183,7 @@ impl AppState{
         self.worlds.iter().map(|e| e.value().chunks.len()).sum()
     }
 
-    pub fn upsert_chunks(&self, world_name: &str, chunks: Vec<ChunkData>) -> (String, usize, Vec<Value>, bool){
+    pub fn upsert_chunks(&self, world_name: &str, chunks: Vec<ChunkData>) -> (String, usize, u64, Vec<Value>, bool){
         let clean = if world_name.trim().is_empty(){ "world".to_string() }else{ world_name.trim().to_string() };
         let (world, is_new) = self.get_or_create_world(&clean);
         let mut touched_tiles: HashSet<(i32, i32)> = HashSet::new();
@@ -193,29 +194,52 @@ impl AppState{
             touched_tiles.insert((tx, tz));
         }
         world.dirty.store(true, Ordering::Relaxed);
+        let world_rev = world.world_rev.fetch_add(1, Ordering::AcqRel) + 1;
         let mut dirty_tiles = Vec::with_capacity(touched_tiles.len());
         for (tx, tz) in touched_tiles{
             let mut rev_entry = world.tile_revs.entry((tx, tz)).or_insert(0);
             *rev_entry += 1;
             let rev = *rev_entry;
             drop(rev_entry);
-            self.tile_cache.retain(|k, _| !(k.0 == clean && k.1 == tx && k.2 == tz && k.3 < rev));
+            self.tile_cache.retain(|k, _| !(k.0 == clean && ((k.4 != RenderMode::Iso3D as u8 && k.1 == tx && k.2 == tz && k.3 < rev) || (k.4 == RenderMode::Iso3D as u8 && k.3 < world_rev))));
             dirty_tiles.push(json!({ "tx": tx, "tz": tz, "rev": rev }));
         }
-        (clean, world.chunks.len(), dirty_tiles, is_new)
+        (clean, world.chunks.len(), world_rev, dirty_tiles, is_new)
     }
 
-    pub fn render_or_get_tile(&self, world_name: &str, tx: i32, tz: i32, hillshade: bool, contours: bool, water: bool) -> Option<Vec<u8>>{
+    pub fn tile_manifest_for(&self, world_name: &str, mode: RenderMode, rot: u8) -> (usize, u64, Vec<Value>){
+        let Some(world) = self.worlds.get(world_name).map(|e| e.value().clone()) else { return (0, 0, Vec::new()); };
+        let total = world.chunks.len();
+        let wrev = world.world_rev.load(Ordering::Acquire);
+        if mode == RenderMode::Iso3D{
+            let coords = compute_iso_manifest(&world.chunks, rot & 3);
+            let tiles = coords.into_iter().map(|(tx, tz)| json!({ "tx": tx, "tz": tz, "rev": wrev })).collect();
+            return (total, wrev, tiles);
+        }
+        (total, wrev, world.tile_manifest())
+    }
+
+    pub fn render_or_get_tile(&self, world_name: &str, tx: i32, tz: i32, mode: RenderMode, rot: u8, hillshade: bool, contours: bool, water: bool) -> Option<Vec<u8>>{
         let world = self.worlds.get(world_name)?.value().clone();
-        let rev = world.tile_revs.get(&(tx, tz)).map(|r| *r.value()).unwrap_or(0);
+        let rev = if mode == RenderMode::Iso3D{ world.world_rev.load(Ordering::Acquire) }else{ world.tile_revs.get(&(tx, tz)).map(|r| *r.value()).unwrap_or(0) };
         if rev == 0{ return None; }
         let style_bits = (if hillshade{ 1 }else{ 0 }) | (if contours{ 2 }else{ 0 }) | (if water{ 4 }else{ 0 });
-        let key = (world_name.to_string(), tx, tz, rev, style_bits);
+        let r_key = if mode == RenderMode::Iso3D{ rot & 3 }else{ 0 };
+        let key = (world_name.to_string(), tx, tz, rev, mode as u8, r_key, style_bits);
         if let Some(hit) = self.tile_cache.get(&key){ return Some(hit.value().clone()); }
-        let png_bytes = render_tile_png(&world.chunks, &self.palette, tx, tz, hillshade, contours, water)?;
-        if self.tile_cache.len() > 2048{ self.tile_cache.clear(); }
+        let png_bytes = render_tile_png(&world.chunks, &self.palette, tx, tz, mode, r_key, hillshade, contours, water)?;
+        if self.tile_cache.len() > 3072{ self.tile_cache.clear(); }
         self.tile_cache.insert(key, png_bytes.clone());
         Some(png_bytes)
+    }
+
+    pub fn lookup_iso_block(&self, world_name: &str, ix: f64, iy: f64, rot: u8) -> Option<Value>{
+        let world = self.worlds.get(world_name)?;
+        let (wx, wz, y, d, id) = raycast_iso_block(&world.chunks, ix, iy, rot & 3)?;
+        let cx = wx.div_euclid(16);
+        let cz = wz.div_euclid(16);
+        let block = self.palette.get(&id).map(|v| v.value().trim_start_matches("minecraft:").to_string()).unwrap_or_else(|| format!("block#{}", id));
+        Some(json!({ "found": true, "world": world_name, "x": wx, "z": wz, "y": y, "d": d, "id": id, "block": block, "chunkX": cx, "chunkZ": cz }))
     }
 
     pub fn lookup_block(&self, world_name: &str, wx: i32, wz: i32) -> Option<Value>{

@@ -72,21 +72,25 @@ function updateHoverFromEvent(canvas, e){
     const rect = canvas.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
-    const worldPos = app.renderer.viewport.canvasToWorld(sx, sy);
-    const cell = app.chunkManager.getCellAt(worldPos.x, worldPos.z);
+    const vp = app.renderer.viewport;
+    const worldPos = vp.canvasToWorld(sx, sy);
+    const cell = vp.mode === 'iso' ? null : app.chunkManager.getCellAt(worldPos.x, worldPos.z);
     const block = cell ? app.renderer.blockPainter.getBlockName(cell.id) : null;
     app.renderer.setHover(sx, sy, { x: worldPos.x, z: worldPos.z, y: cell ? cell.y : null, chunkX: Math.floor(worldPos.x / 16), chunkZ: Math.floor(worldPos.z / 16), block });
     if(!cell && app.renderer.tileEngine && app.network?.isConnected){
         const world = app.chunkManager.getActiveWorld();
-        const key = `${world}:${worldPos.x}:${worldPos.z}`;
+        const isIso = vp.mode === 'iso';
+        const plane = isIso ? vp.canvasToPlane(sx, sy) : null;
+        const key = isIso ? `${world}:iso:${vp.rotation}:${Math.round(plane.px)}:${Math.round(plane.py)}` : `${world}:${worldPos.x}:${worldPos.z}`;
         if(key !== lastHoverKey){
             lastHoverKey = key;
             clearTimeout(hoverFetchTimer);
             hoverFetchTimer = setTimeout(() => {
-                fetch(`/api/block?world=${encodeURIComponent(world)}&x=${worldPos.x}&z=${worldPos.z}`, { cache: 'no-store' }).then((r) => r.ok ? r.json() : null).then((data) => {
+                const url = isIso ? `/api/block?world=${encodeURIComponent(world)}&mode=iso&rot=${vp.rotation & 3}&ix=${plane.px.toFixed(1)}&iy=${plane.py.toFixed(1)}` : `/api/block?world=${encodeURIComponent(world)}&x=${worldPos.x}&z=${worldPos.z}`;
+                fetch(url, { cache: 'no-store' }).then((r) => r.ok ? r.json() : null).then((data) => {
                     if(data?.found && lastHoverKey === key) app.renderer.setHover(sx, sy, { x: data.x, z: data.z, y: data.y, chunkX: data.chunkX, chunkZ: data.chunkZ, block: data.block });
                 }).catch(() => {});
-            }, 90);
+            }, 85);
         }
     }
 }

@@ -1,18 +1,20 @@
-# Supervisor v3.0.0
+# Supervisor v3.1.0
 
-Real-time web dashboard, server-side tile map renderer, binary chunk streaming (`SVB1`), player tracker, server telemetry, and console bridge for PocketMine-MP / Altay 5 servers.
+Real-time web dashboard, semi-3D server-side tile map renderer (`2D` | `2.5D Relief` | `Iso 3D` + 4-way rotation), binary chunk streaming (`SVB1`), player tracker, server telemetry, and console bridge for PocketMine-MP / Altay 5 servers.
 
-## Architecture (v3.0.0)
+## Architecture (v3.1.0)
 
 1. **Frontend Dashboard (`Vite 8` + `Tailwind CSS v4` + `@tailwindcss/vite`)**
-   - Dual rendering engine support:
-     - **Rust Tile Mode (`RS-TILE`)**: Renders multithreaded server-baked PNG tiles (`/tiles/{world}/{tx}/{tz}.png`) with live `tile.dirty` invalidation, hillshade/contour/water-depth controls, and `/api/block` hover inspection.
-     - **Binary 2D Mode (`SVB1-2D`)**: Decodes zlib-compressed `SVB1` binary WebSocket frames (`DecompressionStream`) directly into typed arrays (`Uint16Array` / `Int16Array` / `Uint8Array`) for zero-overhead `ImageData` rendering.
+   - Multi-mode map camera toolbar (`2D` | `2.5D` | `Iso 3D` + `↻ N/E/S/W` rotation, shortcuts `1`/`2`/`3`/`R`):
+     - **2D (`mode=2d`)**: Crisp top-down tiles with seamless cross-chunk hillshade, elevation contours, and water depth tinting.
+     - **2.5D Relief (`mode=25d`, default)**: 2× supersampled (`512×512`) oblique relief with shaded south-facing cliff extrusions, ray-marched NW cast shadows, and ambient occlusion.
+     - **Iso 3D (`mode=iso`)**: True 2:1 diamond 3-face isometric Minecraft diorama with 4-way camera rotation (`N/E/S/W`), 3D elevation player markers, diamond chunk grid, and 3D cursor ray-picking (`/api/block?mode=iso`).
+     - **Binary 2D Mode (`SVB1-2D`)**: Automatic fallback for Node.js `server.js` decoding zlib-compressed `SVB1` frames into typed arrays (`Uint16Array` / `Int16Array` / `Uint8Array`).
    - Complete responsive UI tabs: **Players** (search, decoded 8×8 skin avatar, world badge, center/follow/kick), **Statistics** (live TPS sparkline, RAM, viewers, chunks, FPS), **Settings** (map overlays, shading, camera jump, token/WS config), and **Live Console** (`§` Minecraft colors, category filters, Up/Down history, Admin RBAC guard).
 2. **Rust Backend Engine (`engine-rs/` — Recommended Production Engine)**
    - Single standalone native binary (`supervisor-server`, ~1.8 MB) built with Axum + Tokio + `tokio-tungstenite` + `flate2` + `png` + `dashmap`.
    - Compact in-memory chunk storage (`1,288` bytes per chunk) + atomic gzipped `SVW2` disk persistence (backward-compatible with legacy JSON `.bin` caches).
-   - Serves static `dist/`, `/config.json`, `/health`, `/api/block`, `/tiles/{world}/{tx}/{tz}.png`, same-port `/ws`, and dedicated WebSocket listener on `ATLAS_WS_PORT`.
+   - Serves static `dist/`, `/config.json`, `/health`, `/api/tiles`, `/api/block` (2D & Iso 3D ray-pick), `/tiles/{world}/{tx}/{tz}.png` (`2d`/`25d`/`iso` + `rot=0..3` + shading flags), same-port `/ws`, and dedicated WebSocket listener on `ATLAS_WS_PORT`.
    - Constant-time token RBAC (`ATLAS_SERVER_TOKEN`, `ATLAS_VIEWER_TOKEN`, `ATLAS_ADMIN_TOKEN`), static path-traversal protection (`403`), and world filename sanitization.
 3. **Node.js Reference Engine (`server.js` + `ws 8.23.4` + `protocol/binary.js`)**
    - Full `SVB1` binary WebSocket + `SVW2` disk persistence parity with the Rust engine for local development or environments without Rust builds.

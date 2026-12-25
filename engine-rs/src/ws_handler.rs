@@ -81,14 +81,14 @@ pub fn on_text(state: &Arc<AppState>, ctx: &mut ConnContext, text: &str){
 }
 
 fn ingest_chunks_and_notify(state: &Arc<AppState>, world: &str, chunks: Vec<ChunkData>){
-    let (wname, total_chunks, dirty_tiles, is_new) = state.upsert_chunks(world, chunks);
+    let (wname, total_chunks, world_rev, dirty_tiles, is_new) = state.upsert_chunks(world, chunks);
     if is_new{
         let worlds = state.world_names();
         let def = worlds.first().cloned().unwrap_or_else(|| "world".to_string());
         state.broadcast_json_to_viewers(&json!({ "type": "worlds", "body": { "worlds": worlds, "defaultWorld": def } }), |_| true);
     }
     if !dirty_tiles.is_empty(){
-        let pkt = json!({ "type": "tile.dirty", "body": { "world": wname, "totalChunks": total_chunks, "tiles": dirty_tiles } });
+        let pkt = json!({ "type": "tile.dirty", "body": { "world": wname, "totalChunks": total_chunks, "worldRev": world_rev, "tiles": dirty_tiles } });
         state.broadcast_json_to_viewers(&pkt, |v| v.world == wname);
     }
 }
