@@ -56,6 +56,23 @@ impl WorldState{
         list.sort_by_key(|v| (v["tx"].as_i64().unwrap_or(0), v["tz"].as_i64().unwrap_or(0)));
         list
     }
+
+    pub fn center_coords(&self) -> Option<Value>{
+        let mut sum_x: i64 = 0;
+        let mut sum_z: i64 = 0;
+        let mut sum_y: i64 = 0;
+        let mut count: i64 = 0;
+        for entry in self.chunks.iter(){
+            let (cx, cz) = *entry.key();
+            let ch = entry.value();
+            sum_x += (cx as i64) * 16 + 8;
+            sum_z += (cz as i64) * 16 + 8;
+            sum_y += ch.ys[136] as i64;
+            count += 1;
+        }
+        if count == 0{ return None; }
+        Some(json!({ "x": sum_x / count, "z": sum_z / count, "y": sum_y / count }))
+    }
 }
 
 pub struct Config{
@@ -207,16 +224,17 @@ impl AppState{
         (clean, world.chunks.len(), world_rev, dirty_tiles, is_new)
     }
 
-    pub fn tile_manifest_for(&self, world_name: &str, mode: RenderMode, rot: u8) -> (usize, u64, Vec<Value>){
-        let Some(world) = self.worlds.get(world_name).map(|e| e.value().clone()) else { return (0, 0, Vec::new()); };
+    pub fn tile_manifest_for(&self, world_name: &str, mode: RenderMode, rot: u8) -> (usize, u64, Vec<Value>, Option<Value>){
+        let Some(world) = self.worlds.get(world_name).map(|e| e.value().clone()) else { return (0, 0, Vec::new(), None); };
         let total = world.chunks.len();
         let wrev = world.world_rev.load(Ordering::Acquire);
+        let center = world.center_coords();
         if mode == RenderMode::Iso3D{
             let coords = compute_iso_manifest(&world.chunks, rot & 3);
             let tiles = coords.into_iter().map(|(tx, tz)| json!({ "tx": tx, "tz": tz, "rev": wrev })).collect();
-            return (total, wrev, tiles);
+            return (total, wrev, tiles, center);
         }
-        (total, wrev, world.tile_manifest())
+        (total, wrev, world.tile_manifest(), center)
     }
 
     pub fn render_or_get_tile(&self, world_name: &str, tx: i32, tz: i32, mode: RenderMode, rot: u8, hillshade: bool, contours: bool, water: bool) -> Option<Vec<u8>>{

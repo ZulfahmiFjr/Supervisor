@@ -190,7 +190,8 @@ class Main extends PluginBase{
             $item = $this->scanner->popNext();
             if($item === null) break;
             $w = $wm->getWorldByName($item["world"]);
-            if($w === null || !$w->isChunkLoaded($item["cx"], $item["cz"])) continue;
+            if($w === null) continue;
+            if(!$w->isChunkLoaded($item["cx"], $item["cz"])) $w->loadChunk($item["cx"], $item["cz"]);
             $frame = $this->scanner->scanAndEncode($w, $item["cx"], $item["cz"]);
             if($frame !== null) $this->client->sendBinary($frame);
         }

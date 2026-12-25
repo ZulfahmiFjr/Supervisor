@@ -37,9 +37,14 @@ class ChunkScanner{
         $spawn = $w->getSafeSpawn();
         $scx = $spawn->getFloorX() >> 4;
         $scz = $spawn->getFloorZ() >> 4;
+        if($maxRadius > 0){
+            $rad = min(10, $maxRadius);
+            for($dx = -$rad; $dx <= $rad; $dx++){
+                for($dz = -$rad; $dz <= $rad; $dz++) $this->enqueue($name, $scx + $dx, $scz + $dz);
+            }
+        }
         foreach($w->getLoadedChunks() as $hash => $chunk){
             World::getXZ($hash, $cx, $cz);
-            if($maxRadius > 0 && (abs($cx - $scx) > $maxRadius || abs($cz - $scz) > $maxRadius)) continue;
             $this->enqueue($name, $cx, $cz);
         }
     }

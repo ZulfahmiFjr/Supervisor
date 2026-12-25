@@ -19,6 +19,8 @@ export class Network{
         this.engine = 'node';
         this.tileEngine = false;
         this.worldChunkCount = 0;
+        this.worldCenter = { x: 0, z: 0, y: 64 };
+        this.centeredWorlds = new Set();
         this.isoRefreshTimer = null;
         this.adminAuthRequired = false;
         this.viewerAuthRequired = false;
@@ -86,6 +88,13 @@ export class Network{
             if(data?.mode !== this.app.renderer.viewport.mode) return;
             if(mode === 'iso' && (data?.rot & 3) !== (this.app.renderer.viewport.rotation & 3)) return;
             if(Number.isFinite(data?.totalChunks)) this.worldChunkCount = data.totalChunks;
+            if(data?.center && Number.isFinite(data.center.x) && Number.isFinite(data.center.z)){
+                this.worldCenter = { x: data.center.x, z: data.center.z, y: Number.isFinite(data.center.y) ? data.center.y : 64 };
+                if(!this.centeredWorlds.has(world)){
+                    this.centeredWorlds.add(world);
+                    this.app.renderer.viewport.moveTo(this.worldCenter.x, this.worldCenter.z, this.worldCenter.y);
+                }
+            }
             this.app.renderer.setServerTileManifest(world, data.tiles || []);
         }catch(_){}
     }
@@ -157,6 +166,8 @@ export class Network{
         this.serverConnected = false;
         this.role = 'viewer';
         this.worldChunkCount = 0;
+        this.worldCenter = { x: 0, z: 0, y: 64 };
+        this.centeredWorlds.clear();
         this.app.entityManager.clear();
         this.app.chunkManager.clear();
         this.app.renderer.clearBuffers();
@@ -306,6 +317,13 @@ export class Network{
                         }
                     }else{
                         this.app.renderer.rebuildFromChunks(this.app.chunkManager.getAllChunks(body.world));
+                    }
+                    if(body.center && Number.isFinite(body.center.x) && Number.isFinite(body.center.z)){
+                        this.worldCenter = { x: body.center.x, z: body.center.z, y: Number.isFinite(body.center.y) ? body.center.y : 64 };
+                        if(!this.centeredWorlds.has(body.world)){
+                            this.centeredWorlds.add(body.world);
+                            this.app.renderer.viewport.moveTo(this.worldCenter.x, this.worldCenter.z, this.worldCenter.y);
+                        }
                     }
                     this.app.ui.setActiveWorld(body.world);
                 }

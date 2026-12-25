@@ -83,8 +83,8 @@ async fn handle_tile_manifest(State(state): State<Arc<AppState>>, Query(q): Quer
     let rot = q.rot.unwrap_or(0) & 3;
     let st = state.clone();
     let wname = q.world.trim().to_string();
-    let (total, wrev, tiles) = tokio::task::spawn_blocking(move || st.tile_manifest_for(&wname, mode, rot)).await.unwrap_or((0, 0, Vec::new()));
-    let payload = json!({ "world": q.world.trim(), "mode": mode.as_str(), "rot": rot, "totalChunks": total, "worldRev": wrev, "tiles": tiles });
+    let (total, wrev, tiles, center) = tokio::task::spawn_blocking(move || st.tile_manifest_for(&wname, mode, rot)).await.unwrap_or((0, 0, Vec::new(), None));
+    let payload = json!({ "world": q.world.trim(), "mode": mode.as_str(), "rot": rot, "totalChunks": total, "worldRev": wrev, "tiles": tiles, "center": center });
     ([(header::CONTENT_TYPE, "application/json; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], payload.to_string()).into_response()
 }
 

@@ -96,8 +96,8 @@ fn ingest_chunks_and_notify(state: &Arc<AppState>, world: &str, chunks: Vec<Chun
 fn sync_world_to_viewer(state: &Arc<AppState>, conn_id: u64, tx: &UnboundedSender<WsOut>, world_name: &str){
     let target = if world_name.trim().is_empty(){ state.world_names().into_iter().next().unwrap_or_else(|| "world".to_string()) }else{ world_name.trim().to_string() };
     if let Some(mut v) = state.viewers.get_mut(&conn_id){ v.world = target.clone(); }
-    let (total, tiles) = state.worlds.get(&target).map(|w| (w.chunks.len(), w.tile_manifest())).unwrap_or((0, Vec::new()));
-    let pkt = json!({ "type": "world.active", "body": { "world": target, "totalChunks": total, "tileEngine": true, "tiles": tiles } });
+    let (total, tiles, center) = state.worlds.get(&target).map(|w| (w.chunks.len(), w.tile_manifest(), w.center_coords())).unwrap_or((0, Vec::new(), None));
+    let pkt = json!({ "type": "world.active", "body": { "world": target, "totalChunks": total, "tileEngine": true, "tiles": tiles, "center": center } });
     let _ = tx.send(WsOut::Text(pkt.to_string()));
 }
 

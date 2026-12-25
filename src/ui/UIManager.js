@@ -159,6 +159,8 @@ export class UIManager{
         this.dom.btnResetView?.addEventListener('click', () => {
             this.stopFollow();
             this.app.renderer.viewport.reset();
+            const c = this.app.network?.worldCenter;
+            if(c && Number.isFinite(c.x) && Number.isFinite(c.z)) this.app.renderer.viewport.moveTo(c.x, c.z, c.y ?? 64);
         });
         this.dom.btnFollowStop?.addEventListener('click', () => this.stopFollow());
         this.dom.btnAuthRole?.addEventListener('click', () => this.openAuthModal());
