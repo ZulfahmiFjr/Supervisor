@@ -15,15 +15,18 @@ export class Renderer{
         this.ctx = canvas.getContext('2d', { alpha: false });
         this.blockPainter = blockPainter;
         this.assets = assetManager;
-        this.viewport = new Viewport(canvas.width || 1, canvas.height || 1);
+        this.dpr = Math.min(window.devicePixelRatio || 1, 3);
+        this.viewWidth = Math.max(1, canvas.width || 1);
+        this.viewHeight = Math.max(1, canvas.height || 1);
+        this.viewport = new Viewport(this.viewWidth, this.viewHeight);
         this.buffers = new Map();
         this.serverTiles = new Map();
         this.tileEngine = false;
         this.tileBaseUrl = '/tiles';
         this.chunkRenderQueue = [];
-        this.showGrid = true;
+        this.showGrid = false;
         this.showOutlines = false;
-        this.showAxis = true;
+        this.showAxis = false;
         this.showPlayers = true;
         this.showCrosshair = true;
         this.showCoords = true;
@@ -35,11 +38,12 @@ export class Renderer{
     }
 
     resize(w, h){
-        const safeW = Math.max(1, Math.floor(w));
-        const safeH = Math.max(1, Math.floor(h));
-        this.canvas.width = safeW;
-        this.canvas.height = safeH;
-        this.viewport.resize(safeW, safeH);
+        this.dpr = Math.min(window.devicePixelRatio || 1, 3);
+        this.viewWidth = Math.max(1, Math.floor(w));
+        this.viewHeight = Math.max(1, Math.floor(h));
+        this.canvas.width = Math.round(this.viewWidth * this.dpr);
+        this.canvas.height = Math.round(this.viewHeight * this.dpr);
+        this.viewport.resize(this.viewWidth, this.viewHeight);
     }
 
     setTileEngine(enabled, baseUrl = '/tiles'){
@@ -132,8 +136,9 @@ export class Renderer{
             const target = players.find((p) => p.eid === this.followPlayerEid);
             if(target?.position) this.viewport.moveTo(target.position.x, target.position.z, target.position.y ?? ISO_BASE_Y);
         }
+        this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
         this.ctx.fillStyle = '#0f172a';
-        this.ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+        this.ctx.fillRect(0, 0, this.viewWidth, this.viewHeight);
         if(this.tileEngine){
             this._renderServerTiles();
         }else{
@@ -178,7 +183,9 @@ export class Renderer{
     }
 
     _renderServerTiles(){
-        this.ctx.imageSmoothingEnabled = this.viewport.mode === '25d' && this.viewport.scale < 2;
+        const physPerTilePx = (this.viewport.scale * this.dpr) / 2;
+        this.ctx.imageSmoothingEnabled = physPerTilePx < 0.95;
+        this.ctx.imageSmoothingQuality = 'high';
         const totalOffX = this.viewport.offsetX + this.viewport.tempOffsetX;
         const totalOffY = this.viewport.offsetY + this.viewport.tempOffsetY;
         const screenSize = this.BUFFER_PIXEL_SIZE * this.viewport.scale;
@@ -260,22 +267,22 @@ export class Renderer{
         this.ctx.beginPath();
         this.ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
         this.ctx.lineWidth = 1;
-        for(let x = offsetX; x < this.canvas.width; x += chunkSizeScreen){
+        for(let x = offsetX; x < this.viewWidth; x += chunkSizeScreen){
             this.ctx.moveTo(x, 0);
-            this.ctx.lineTo(x, this.canvas.height);
+            this.ctx.lineTo(x, this.viewHeight);
         }
-        for(let y = offsetY; y < this.canvas.height; y += chunkSizeScreen){
+        for(let y = offsetY; y < this.viewHeight; y += chunkSizeScreen){
             this.ctx.moveTo(0, y);
-            this.ctx.lineTo(this.canvas.width, y);
+            this.ctx.lineTo(this.viewWidth, y);
         }
         this.ctx.stroke();
     }
 
     _renderIsoGrid(){
         const c1 = this.viewport.canvasToWorld(0, 0);
-        const c2 = this.viewport.canvasToWorld(this.canvas.width, 0);
-        const c3 = this.viewport.canvasToWorld(0, this.canvas.height);
-        const c4 = this.viewport.canvasToWorld(this.canvas.width, this.canvas.height);
+        const c2 = this.viewport.canvasToWorld(this.viewWidth, 0);
+        const c3 = this.viewport.canvasToWorld(0, this.viewHeight);
+        const c4 = this.viewport.canvasToWorld(this.viewWidth, this.viewHeight);
         const xMin = Math.floor(Math.min(c1.x, c2.x, c3.x, c4.x) / 16) * 16 - 16;
         const xMax = Math.ceil(Math.max(c1.x, c2.x, c3.x, c4.x) / 16) * 16 + 16;
         const zMin = Math.floor(Math.min(c1.z, c2.z, c3.z, c4.z) / 16) * 16 - 16;
@@ -324,12 +331,12 @@ export class Renderer{
         this.ctx.beginPath();
         this.ctx.strokeStyle = 'rgba(59, 130, 246, 0.65)';
         this.ctx.moveTo(0, cy);
-        this.ctx.lineTo(this.canvas.width, cy);
+        this.ctx.lineTo(this.viewWidth, cy);
         this.ctx.stroke();
         this.ctx.beginPath();
         this.ctx.strokeStyle = 'rgba(239, 68, 68, 0.65)';
         this.ctx.moveTo(cx, 0);
-        this.ctx.lineTo(cx, this.canvas.height);
+        this.ctx.lineTo(cx, this.viewHeight);
         this.ctx.stroke();
     }
 
@@ -397,8 +404,8 @@ export class Renderer{
     }
 
     _renderCrosshair(){
-        const cx = this.canvas.width / 2;
-        const cy = this.canvas.height / 2;
+        const cx = this.viewWidth / 2;
+        const cy = this.viewHeight / 2;
         this.ctx.strokeStyle = 'rgba(255, 255, 255, 0.75)';
         this.ctx.lineWidth = 1;
         this.ctx.beginPath();
@@ -447,7 +454,7 @@ export class Renderer{
         const text = `X:${h.x}${yText} Z:${h.z} (C ${h.chunkX},${h.chunkZ})${blockText}`;
         this.ctx.font = '12px ui-monospace, SFMono-Regular, Menlo, monospace';
         const w = this.ctx.measureText(text).width + 16;
-        const y = this.canvas.height - 34;
+        const y = this.viewHeight - 34;
         this.ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
         this.ctx.fillRect(10, y, w, 24);
         this.ctx.strokeStyle = 'rgba(99, 102, 241, 0.5)';

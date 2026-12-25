@@ -1,8 +1,8 @@
-# Supervisor v3.1.0
+# Supervisor v3.2.0
 
-Real-time web dashboard, semi-3D server-side tile map renderer (`2D` | `2.5D Relief` | `Iso 3D` + 4-way rotation), binary chunk streaming (`SVB1`), player tracker, server telemetry, and console bridge for PocketMine-MP / Altay 5 servers.
+Real-time web dashboard, Retina 512px semi-3D server-side tile map renderer (`2D` | `2.5D Relief` | `Iso 3D` + 4-way rotation), binary chunk streaming (`SVB1`), full-world incremental disk sync, player tracker, server telemetry, and console bridge for PocketMine-MP / Altay 5 servers.
 
-## Architecture (v3.1.0)
+## Architecture (v3.2.0)
 
 1. **Frontend Dashboard (`Vite 8` + `Tailwind CSS v4` + `@tailwindcss/vite`)**
    - Multi-mode map camera toolbar (`2D` | `2.5D` | `Iso 3D` + `↻ N/E/S/W` rotation, shortcuts `1`/`2`/`3`/`R`):

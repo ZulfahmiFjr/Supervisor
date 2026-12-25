@@ -101,6 +101,8 @@ function setupInputs(canvas){
     const pointers = new Map();
     let isPanning = false;
     let lastPan = { x: 0, y: 0 };
+    let downPos = { x: 0, y: 0 };
+    let movedDuringTouch = false;
     let isPinching = false;
     let pinchStartDist = 0;
     let pinchStartScale = 1;
@@ -115,6 +117,8 @@ function setupInputs(canvas){
             isPanning = true;
             isPinching = false;
             lastPan = { x: e.clientX, y: e.clientY };
+            downPos = { x: e.clientX, y: e.clientY };
+            movedDuringTouch = false;
         }else if(pointers.size === 2){
             isPinching = true;
             isPanning = false;
@@ -139,16 +143,21 @@ function setupInputs(canvas){
             }else if(isPanning && pointers.size === 1){
                 const dx = e.clientX - lastPan.x;
                 const dy = e.clientY - lastPan.y;
+                if(MathUtils.dist(downPos.x, downPos.y, e.clientX, e.clientY) > 6) movedDuringTouch = true;
                 if((Math.abs(dx) > 1 || Math.abs(dy) > 1) && app.renderer.followPlayerEid !== null) app.ui.stopFollow();
                 viewport.setOffsets(viewport.offsetX + dx, viewport.offsetY + dy);
                 lastPan = { x: e.clientX, y: e.clientY };
             }
             e.preventDefault();
         }
-        updateHoverFromEvent(canvas, e);
+        if(e.pointerType !== 'touch') updateHoverFromEvent(canvas, e);
     }, { passive: false });
     function endPointer(e){
         pointers.delete(e.pointerId);
+        if(e.pointerType === 'touch' && pointers.size === 0){
+            if(!movedDuringTouch) updateHoverFromEvent(canvas, e);
+            else app.renderer.setHover(null, null, null);
+        }
         if(pointers.size === 0){
             isPanning = false;
             isPinching = false;

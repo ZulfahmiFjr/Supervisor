@@ -7,10 +7,10 @@ export class Viewport{
     constructor(width, height){
         this.width = width;
         this.height = height;
-        this.defaultScale = 2.5;
+        this.defaultScale = 2.0;
         this.scale = this.defaultScale;
         this.scaleMin = 0.25;
-        this.scaleMax = 8;
+        this.scaleMax = 6;
         this.offsetX = width / 2;
         this.offsetY = height / 2;
         this.tempOffsetX = 0;

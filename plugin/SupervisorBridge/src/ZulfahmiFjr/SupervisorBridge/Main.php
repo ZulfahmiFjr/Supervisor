@@ -61,6 +61,7 @@ class Main extends PluginBase{
             $this->loggerAttachment = null;
         }
         $this->authed = false;
+        $this->scanner->clearDiskScans();
         $this->client->disconnect();
     }
 
@@ -186,14 +187,26 @@ class Main extends PluginBase{
 
     public function flushChunks():void{
         $wm = $this->getServer()->getWorldManager();
-        for($i = 0; $i < $this->maxChunksPerTick; $i++){
+        $sent = 0;
+        while($sent < $this->maxChunksPerTick){
             $item = $this->scanner->popNext();
             if($item === null) break;
             $w = $wm->getWorldByName($item["world"]);
             if($w === null) continue;
-            if(!$w->isChunkLoaded($item["cx"], $item["cz"])) $w->loadChunk($item["cx"], $item["cz"]);
             $frame = $this->scanner->scanAndEncode($w, $item["cx"], $item["cz"]);
-            if($frame !== null) $this->client->sendBinary($frame);
+            if($frame !== null){
+                $this->client->sendBinary($frame);
+                $sent++;
+            }
+        }
+        $steps = 0;
+        $maxSteps = $this->maxChunksPerTick * 3;
+        while($sent < $this->maxChunksPerTick && $steps < $maxSteps && $this->scanner->hasActiveDiskScans()){
+            $steps++;
+            $frame = $this->scanner->scanNextFromDisk();
+            if($frame === null) continue;
+            $this->client->sendBinary($frame);
+            $sent++;
         }
     }
 
